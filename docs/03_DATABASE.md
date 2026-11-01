@@ -65,6 +65,20 @@ TODO: Approve a canonical field dictionary; current utilities intentionally read
 
 TODO: Define canonical stages; current code uses values including `New`, `Visit Scheduled`, and `Purchased`.
 
+## `callActivities/{activityId}`
+
+| Aspect | Contract |
+|---|---|
+| Purpose | Private SIM-call metadata and post-call activity, linked optionally to an existing property or finance lead |
+| ID | SHA-256 of authenticated UID plus client idempotency key; retries update the same activity |
+| Core fields | `agentId`, `agentName`, `leadId`, `leadCollection`, `leadName`, `phoneNumberNormalized`, `direction`, `startedAt`, `endedAt`, `answeredAt`, `durationSeconds`, `callStatus`, `matchStatus`, `outcome`, `notes`, `followUpAt`, `followUpDate`, `followUpTime`, `followUpReason`, `source`, `idempotencyKey`, `createdAt`, `updatedAt` |
+| Relationships | `agentId` → `users/{uid}`; optional `(leadCollection, leadId)` → `leads/{id}` or `financeLeads/{id}` |
+| Writers | Callable Functions only; direct client create/update/delete is denied |
+| Readers | The recording agent only; Firestore rules require `agentId == request.auth.uid` |
+| Indexes | `agentId + startedAt DESC`; `agentId + leadId + startedAt DESC` |
+
+There is no separate contact or tenant model in this repository. Dialer authorization reuses existing property-lead ownership and finance-lead owner checks. Do not add cross-agent call sharing until organization scope and its rules are defined. See [Zinoo Dialer](./features/zinoo-dialer.md) for the backend contract and offline synchronization details.
+
 ## `visits/{visitId}`
 
 | Aspect | Contract |

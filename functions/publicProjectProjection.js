@@ -4,7 +4,7 @@ const { FieldValue } = require('firebase-admin/firestore');
 const PUBLIC_STATUSES = new Set(['active', 'sold', 'inactive']);
 const ACTIVE_STATUS = 'active';
 const MAX_GALLERY_IMAGES = 12;
-const PUBLIC_FALLBACK_IMAGE = 'https://zinoo.in/zinoo-home-hero.webp';
+const PUBLIC_FALLBACK_IMAGE = 'https://zinoo.in/property-hero-default.png';
 
 const text = (value, maxLength = 500) => typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 const number = (value) => {

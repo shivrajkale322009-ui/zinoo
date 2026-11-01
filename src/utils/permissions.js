@@ -77,7 +77,7 @@ export function getDefaultView(permissions) {
 }
 
 export function isApprovedSellerAccount(account) {
-  if (!account || !normalizePermissions(account.permissions).seller) return false;
+  if (!account || !normalizePermissions(account).seller) return false;
   const blockedStatuses = new Set(['pending', 'rejected', 'suspended', 'disabled', 'inactive', 'revoked']);
   const statuses = [account.status, account.sellerStatus, account.approvalStatus, account.reviewStatus]
     .map((value) => String(value ?? '').trim().toLowerCase())

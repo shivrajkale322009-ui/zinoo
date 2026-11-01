@@ -2,6 +2,15 @@ import { httpsCallable } from 'firebase/functions';
 import { functions } from '../firebaseConfig';
 import { isDeleteConfirmationValid } from '../utils/deletePropertyConfirmation';
 
+const updateProjectAboutCallable = httpsCallable(functions, 'updateProjectAbout');
+
+export async function updateProjectAbout(projectId, description, expectedDescription = '') {
+  if (!projectId || typeof projectId !== 'string') throw new Error('A valid property ID is required.');
+  if (typeof description !== 'string' || description.length > 2000) throw new Error('About text must be 2,000 characters or fewer.');
+  const response = await updateProjectAboutCallable({ projectId, description, expectedDescription });
+  return response.data;
+}
+
 const DELETE_ERROR_MESSAGES = Object.freeze({
   'functions/unauthenticated': 'Your session has expired. Sign in again before deleting this property.',
   'functions/permission-denied': 'You do not have permission to delete properties.',

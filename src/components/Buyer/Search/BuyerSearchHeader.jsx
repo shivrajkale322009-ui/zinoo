@@ -21,6 +21,8 @@ export default function BuyerSearchHeader({
   searchableProjects,
   placeSuggestions,
   placeSearchError,
+  placeSearchLoading = false,
+  onRetryPlaceSearch,
   onQueryChange,
   onSearchKeyDown,
   onActivateMap,
@@ -72,6 +74,7 @@ export default function BuyerSearchHeader({
     >
       <SearchBar
         className="buyer-workspace-search"
+        placeholder="Search projects, locations..."
         leadingIcon={(
           <Search aria-hidden="true" />
         )}
@@ -101,6 +104,9 @@ export default function BuyerSearchHeader({
           searchableProjects={searchableProjects}
           placeSuggestions={placeSuggestions}
           placeSearchError={placeSearchError}
+          placeSearchLoading={placeSearchLoading}
+          searchQuery={homeSearchQuery}
+          onRetryPlaceSearch={onRetryPlaceSearch}
           onProjectSelect={(project) => {
             rememberSearch(project.name || homeSearchQuery);
             onProjectSelect(project);

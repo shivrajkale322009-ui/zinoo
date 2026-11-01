@@ -8,7 +8,6 @@ import { formatIndianCurrency } from './formatIndian.js';
 
 export const LEAD_STAGES = [
   { key: 'New', label: 'New', color: 'blue', bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' },
-  { key: 'Contacted', label: 'Contacted', color: 'sky', bg: '#f0f9ff', border: '#bae6fd', text: '#0369a1' },
   { key: 'Projects Suggested', label: 'Projects Suggested', color: 'purple', bg: '#faf5ff', border: '#e9d5ff', text: '#7e22ce' },
   { key: 'Visit Scheduled', label: 'Visit Scheduled', color: 'amber', bg: '#fffbeb', border: '#fde68a', text: '#b45309' },
   { key: 'Visit Completed', label: 'Visit Completed', color: 'amber', bg: '#fffbeb', border: '#fde68a', text: '#b45309' },

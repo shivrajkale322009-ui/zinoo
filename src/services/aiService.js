@@ -3,6 +3,9 @@ import { auth, functions } from '../firebaseConfig';
 
 const analyzeProjectCallable = httpsCallable(functions, 'analyzeProject');
 const projectAssistantCallable = httpsCallable(functions, 'chatWithProjectAssistant');
+const buyerAssistantCallable = httpsCallable(functions, 'chatWithBuyerAssistant');
+const getAssistantHistoryCallable = httpsCallable(functions, 'getAssistantHistory');
+const clearAssistantHistoryCallable = httpsCallable(functions, 'clearAssistantHistory');
 
 const requireAuthenticatedUser = async () => {
   await auth.authStateReady();
@@ -23,10 +26,9 @@ export async function analyzeProject(projectId) {
   return response.data;
 }
 
-export async function streamProjectAssistant({ projectId, conversation, question, onChunk, signal }) {
-  if (!projectId) throw new Error('Select a project before asking the AI Assistant.');
+export async function streamProjectAssistant({ projectId, leadId, conversation, question, onChunk, signal }) {
   await requireAuthenticatedUser();
-  const { stream, data } = await projectAssistantCallable.stream({ projectId, conversation, question }, { signal });
+  const { stream, data } = await projectAssistantCallable.stream({ projectId, leadId, conversation, question }, { signal });
   let receivedStreamedText = false;
   for await (const chunk of stream) {
     if (typeof chunk?.delta !== 'string' || !chunk.delta) continue;
@@ -38,4 +40,29 @@ export async function streamProjectAssistant({ projectId, conversation, question
   // intermediary does not negotiate streaming. Preserve the same UI behavior.
   if (!receivedStreamedText) onChunk?.(result.answer);
   return result;
+}
+
+export async function streamBuyerAssistant({ conversation, question, language = 'en', projectId, onChunk, signal }) {
+  await requireAuthenticatedUser();
+  const { stream, data } = await buyerAssistantCallable.stream({ conversation, question, language, ...(projectId ? { projectId } : {}) }, { signal });
+  let receivedStreamedText = false;
+  for await (const chunk of stream) {
+    if (typeof chunk?.delta !== 'string' || !chunk.delta) continue;
+    receivedStreamedText = true;
+    onChunk?.(chunk.delta);
+  }
+  const result = assertAssistantResponse(await data);
+  if (!receivedStreamedText) onChunk?.(result.answer);
+  return result;
+}
+
+export async function getAssistantHistory(projectId, leadId) {
+  await requireAuthenticatedUser();
+  const response = await getAssistantHistoryCallable({ projectId: projectId || null, leadId: leadId || null });
+  return Array.isArray(response.data?.messages) ? response.data.messages : [];
+}
+
+export async function clearAssistantHistory(projectId, leadId) {
+  await requireAuthenticatedUser();
+  await clearAssistantHistoryCallable({ projectId: projectId || null, leadId: leadId || null });
 }

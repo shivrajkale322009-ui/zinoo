@@ -20,7 +20,6 @@ export function getProjectCompleteness(project) {
   if (!positive(project?.cashbackPerGuntha ?? project?.cashbackAmount)) missingRequired.push(entry('cashbackPerGuntha', 'Cashback per Guntha', 'Pricing'));
   if (!hasText(project?.landZone)) missingRequired.push(entry('landZone', 'Land Zone', 'Land details'));
   if (!hasText(project?.naStatus)) missingRequired.push(entry('naStatus', 'NA Status', 'Land details'));
-  if (!hasText(project?.thumbnail || project?.heroImage)) missingRequired.push(entry('mainImage', 'Main project image', 'Media'));
   if (!hasText(project?.whatsappNumber) && !hasText(project?.siteVisitContact)) missingRequired.push(entry('contact', 'Project contact method', 'Business details'));
 
   if (!hasText(project?.description)) missingRecommended.push(entry('description', 'Project description', 'Basic details'));
@@ -30,8 +29,8 @@ export function getProjectCompleteness(project) {
 
   const unverifiedDocuments = documents.filter((document) => document.status !== 'verified')
     .map((document) => entry(document.type, document.type.replace(/_/g, ' '), 'Documents', document.status || 'pending'));
-  const completedChecks = 11 - missingRequired.length;
-  const score = Math.max(0, Math.min(100, Math.round((completedChecks / 11) * 100) - invalidFields.length * 8));
+  const completedChecks = 10 - missingRequired.length;
+  const score = Math.max(0, Math.min(100, Math.round((completedChecks / 10) * 100) - invalidFields.length * 8));
 
   return { isComplete: missingRequired.length === 0 && invalidFields.length === 0, score, missingRequired, invalidFields, missingRecommended, unverifiedDocuments, warnings: [] };
 }

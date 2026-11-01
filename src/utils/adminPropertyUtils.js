@@ -110,19 +110,7 @@ export function validateProperty(property) {
     });
   }
 
-  // 4. Missing Cover Image
-  const coverImage = property.thumbnail || property.heroImage || property.coverImage;
-  if (!coverImage || !coverImage.trim()) {
-    errors.push({
-      id: `err_cover_${Date.now()}`,
-      type: "missing_cover_image",
-      title: "Missing Cover Image",
-      description: "Property must have a cover or hero image.",
-      severity: "medium",
-      status: "open",
-      detectedAt: new Date().toISOString()
-    });
-  }
+  // Cover images are optional; the buyer view supplies a default background.
 
   // 5. Missing Required Legal Information (e.g. NA Status / Land Zone)
   if (!property.naStatus || !property.landZone) {

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { BadgeCheck, BadgeIndianRupee, CalendarDays, MapPin, X } from 'lucide-react';
+import { BadgeCheck, BadgeIndianRupee, Building2, KeyRound, MapPin, X, Sparkles, MapPin as LocationIcon } from 'lucide-react';
 import { formatINR } from '../buyerPresentation';
 
 export default function BuyerFilters({
@@ -7,6 +7,7 @@ export default function BuyerFilters({
   filtersOpen,
   activeFilterCount,
   filteredProjectCount,
+  selectedPropertyType = 'plots',
   mapFilters,
   landZoneOptions,
   naStatusOptions,
@@ -15,8 +16,15 @@ export default function BuyerFilters({
   onBudgetChange,
   onLandZoneToggle,
   onNaStatusToggle,
+  onBestForToggle,
   onInstallmentToggle,
-  onResetFilters
+  onTransactionTypeChange,
+  onToggleTransactionType,
+  onSelectAll,
+  onSelectFlats,
+  onSelectPlots,
+  onResetFilters,
+  onQuickFilterPreset
 }) {
   const dragStartY = useRef(null);
   const [dragOffset, setDragOffset] = useState(0);
@@ -33,17 +41,46 @@ export default function BuyerFilters({
     <>
       {!hideShortcuts && <div className="buyer-panel-search-row">
         <div className="buyer-filter-chips buyer-home-filter-capsules" aria-label="Property filters">
+          <button type="button" className="buyer-filter-shortcut map-mobile-filter-capsule" onClick={onToggleFilters} aria-haspopup="dialog">
+            <Building2 /><span><strong>Property type</strong><small>{selectedPropertyType === 'flats' ? 'Flats' : selectedPropertyType === 'all' ? 'Show all' : 'Plots'}</small></span>
+          </button>
           <button type="button" className="buyer-filter-shortcut map-mobile-filter-capsule" onClick={onToggleFilters}>
             <BadgeIndianRupee /><span><strong>Budget</strong><small>₹4L – ₹50L</small></span>
           </button>
           <button type="button" className="buyer-filter-shortcut map-mobile-filter-capsule" onClick={onToggleFilters}>
             <MapPin /><span><strong>Zone</strong><small>Explore area</small></span>
           </button>
+          <button type="button" className={`buyer-filter-shortcut map-mobile-filter-capsule ${mapFilters.transactionType === 'rent' ? 'active' : ''}`} onClick={onToggleTransactionType || onToggleFilters} aria-label="Property purpose">
+            <KeyRound /><span><strong>{mapFilters.transactionType === 'rent' ? 'Rent' : mapFilters.transactionType === 'all' ? 'All' : 'Buy'}</strong><small>{mapFilters.transactionType === 'rent' ? 'Rental' : 'Purchase'}</small></span>
+          </button>
           <button type="button" className={`buyer-filter-shortcut map-mobile-filter-capsule ${mapFilters.naStatuses?.length ? 'active' : ''}`} onClick={onToggleFilters} aria-haspopup="dialog">
             <BadgeCheck /><span><strong>NA Status</strong><small>Approval status</small></span>
           </button>
-          <button type="button" className={`buyer-filter-shortcut map-mobile-filter-capsule ${mapFilters.installmentMax ? 'active' : ''}`} onClick={onInstallmentToggle} aria-pressed={Boolean(mapFilters.installmentMax)}>
-            <CalendarDays /><span><strong>Installment</strong><small>Easy EMI</small></span>
+        </div>
+        <div className="buyer-quick-filter-presets" aria-label="Quick filter presets">
+          <button
+            type="button"
+            className={`buyer-quick-preset ${mapFilters.budgetMax <= 2000000 ? 'active' : ''}`}
+            onClick={() => onQuickFilterPreset?.({ budgetMax: 2000000 })}
+            aria-label="Show properties under ₹20 Lakhs"
+          >
+            <Sparkles size={12} /><span>Under ₹20L</span>
+          </button>
+          <button
+            type="button"
+            className={`buyer-quick-preset ${mapFilters.budgetMax <= 5000000 ? 'active' : ''}`}
+            onClick={() => onQuickFilterPreset?.({ budgetMax: 5000000 })}
+            aria-label="Show properties under ₹50 Lakhs"
+          >
+            <Sparkles size={12} /><span>Under ₹50L</span>
+          </button>
+          <button
+            type="button"
+            className="buyer-quick-preset"
+            onClick={() => onQuickFilterPreset?.({ recentlyAdded: true })}
+            aria-label="Show recently added properties"
+          >
+            <Sparkles size={12} /><span>Recently added</span>
           </button>
         </div>
       </div>}
@@ -75,6 +112,23 @@ export default function BuyerFilters({
               <button type="button" onClick={onCloseFilters} aria-label="Close filters"><X size={18} /></button>
             </div>
             <div className="buyer-filter-scroll">
+              <fieldset className="buyer-filter-group">
+                <legend>Property type</legend>
+                <div className="buyer-filter-option-grid">
+                  <label><input type="radio" name="buyer-property-type" checked={selectedPropertyType === 'all'} onChange={onSelectAll} /><span>Show all</span></label>
+                  <label><input type="radio" name="buyer-property-type" checked={selectedPropertyType === 'plots'} onChange={onSelectPlots} /><span>Plots</span></label>
+                  <label><input type="radio" name="buyer-property-type" checked={selectedPropertyType === 'flats'} onChange={onSelectFlats} /><span>Flats</span></label>
+                </div>
+              </fieldset>
+              <fieldset className="buyer-filter-group">
+                <legend>Purpose</legend>
+                <div className="buyer-filter-option-grid">
+                  <label><input type="radio" name="buyer-purpose" checked={!mapFilters.transactionType || mapFilters.transactionType === 'buy'} onChange={() => onTransactionTypeChange?.('buy')} /><span>Buy</span></label>
+                  <label><input type="radio" name="buyer-purpose" checked={mapFilters.transactionType === 'rent'} onChange={() => onTransactionTypeChange?.('rent')} /><span>Rent</span></label>
+                  <label><input type="radio" name="buyer-purpose" checked={mapFilters.transactionType === 'all'} onChange={() => onTransactionTypeChange?.('all')} /><span>All</span></label>
+                </div>
+              </fieldset>
+              {selectedPropertyType !== 'flats' && <>
               <label className="buyer-filter-range">
                 <span>Maximum budget</span><strong>{formatINR(mapFilters.budgetMax)}</strong>
                 <input type="range" min="800000" max="5000000" step="100000" value={mapFilters.budgetMax} onChange={onBudgetChange} />
@@ -91,11 +145,22 @@ export default function BuyerFilters({
                   {naStatusOptions.map((option) => <label key={option.value}><input type="checkbox" checked={mapFilters.naStatuses.includes(option.value)} onChange={() => onNaStatusToggle(option.value)} /><span>{option.label}</span></label>)}
                 </div>
               </fieldset>
+              <fieldset className="buyer-filter-group">
+                <legend>Our Best For</legend>
+                <div className="buyer-filter-option-grid">
+                  {[
+                    ['BEST_FOR_RESIDENTIAL', 'Residential'],
+                    ['BEST_FOR_RENTAL_INCOME', 'Rental Income'],
+                    ['BEST_FOR_INVESTMENT', 'Investment']
+                  ].map(([value, label]) => <label key={value}><input type="checkbox" checked={(mapFilters.bestFor || []).includes(value)} onChange={() => onBestForToggle(value)} /><span>{label}</span></label>)}
+                </div>
+              </fieldset>
+              </>}
             </div>
-            <div className="buyer-filter-actions">
+            {selectedPropertyType !== 'flats' && <div className="buyer-filter-actions">
               <button type="button" className="btn-secondary" onClick={onResetFilters}>Reset</button>
               <button type="button" className="btn-primary" onClick={onCloseFilters}>Show {filteredProjectCount} projects</button>
-            </div>
+            </div>}
           </div>
         </div>
       )}

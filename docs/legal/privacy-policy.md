@@ -2,7 +2,7 @@
 
 **Version:** 0.1.0-draft  
 **Effective Date:** TODO — not effective until approved  
-**Last Updated:** 30 July 2026  
+**Last Updated:** 23 October 2026
 **Owner / Proposed Data Fiduciary:** Shivraj Kale (Individual), India  
 **Contact:** shivrajkale322009@gmail.com
 
@@ -47,6 +47,8 @@ Zinoo does not offer email, Google, or Apple login in the described MVP.
 
 Zinoo may store search history, viewed and saved properties, property inquiries, booking requests, cashback history, reviews, and ratings.
 
+When an agent taps Call in Zinoo Dialer, Zinoo opens the Android system Phone app and saves a call-attempt entry with the number, direction, launch time, linked lead, and any outcome, notes, or follow-up the agent adds. This entry records the launch, not proof the call was placed or answered. Android may not share final call status or duration with Zinoo. Zinoo does not record call audio or read/import the device call log. Entries are available to the agent who created them and can be deleted through Dialer settings.
+
 ### Information collected automatically
 
 The configured services may collect device model, operating system, app version, usage events, crash reports, diagnostics, and IP address where required to operate, secure, or deliver the service. Firebase Analytics and Firebase Crashlytics are planned/used as stated in the project facts.
@@ -63,6 +65,7 @@ Subject to the final lawful-basis and consent design, Zinoo may use information 
 
 - authenticate users and maintain accounts;
 - provide search, favourites, inquiry, site-visit, booking-request, cashback, review, and support features;
+- save call-attempt entries launched from Zinoo in the agent's CRM history and support lead follow-up;
 - show recommendations based on search history, favourites, activity, and location when permission is granted;
 - transmit a user-initiated inquiry to the relevant seller;
 - maintain reliability, diagnose crashes, measure usage, prevent abuse, and secure the service;
@@ -116,6 +119,8 @@ Zinoo intends to use safeguards appropriate to risk, such as secure authenticati
 ### Retention
 
 Zinoo intends to retain information only as long as needed for the stated purposes, account operation, dispute handling, security, or legal obligations, then delete or anonymise it where appropriate.
+
+An agent can delete their synced dialer call history from Dialer settings.
 
 > **TODO — Launch blocker:** Approve a category-by-category retention schedule, inactivity standard, backup deletion cycle, legal holds, and processor deletion settings. Until then, no specific retention promise can be made.
 

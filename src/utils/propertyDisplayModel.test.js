@@ -35,6 +35,19 @@ test('creates a nested display model from legacy project fields', () => {
   assert.deepEqual(display.amenities.items.map((item) => item.title), ['Water', 'Roads']);
 });
 
+test('shows public catalog documents that arrive outside the canonical documents array', () => {
+  const display = getPropertyDisplayModel({
+    name: 'Public project',
+    publicDocuments: [{ title: 'Approved Layout', type: 'approved_layout', url: 'https://storage.example/layout.pdf' }]
+  });
+
+  assert.equal(display.documents.showOnDetails, true);
+  assert.equal(display.documents.items.length, 1);
+  assert.equal(display.documents.items[0].title, 'Approved Layout');
+  assert.equal(display.documents.items[0].verified, true);
+  assert.equal(display.documents.items[0].url, 'https://storage.example/layout.pdf');
+});
+
 test('configured values override legacy fields and preserve editable arrays', () => {
   const display = getPropertyDisplayModel({
     name: 'Legacy name',

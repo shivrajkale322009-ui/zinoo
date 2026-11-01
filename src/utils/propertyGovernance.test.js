@@ -35,7 +35,18 @@ test('reports blockers instead of false completion for missing required data', (
   const governance = getPropertyGovernance(readyProperty({ name: '', thumbnail: '', startingPrice: 0 }), { sellerAssociationValid: true });
   assert.equal(governance.approvalEligible, false);
   assert.ok(governance.completeness < 100);
-  assert.deepEqual(governance.blockers.map((item) => item.code).sort(), ['basic_missing', 'cover_missing', 'price_missing']);
+  assert.deepEqual(governance.blockers.map((item) => item.code).sort(), ['basic_missing', 'price_missing']);
+});
+
+test('allows approval and publication with the default cover', () => {
+  for (const thumbnail of [undefined, '', '   ']) {
+    const pending = getPropertyGovernance(readyProperty({ thumbnail }));
+    const approved = getPropertyGovernance(readyProperty({ thumbnail, status: PROPERTY_STATUS.APPROVED }));
+    assert.equal(pending.approvalEligible, true);
+    assert.equal(approved.publicationEligible, true);
+    assert.equal(pending.sections.find((section) => section.id === 'media').state, SECTION_STATE.NOT_APPLICABLE);
+    assert.equal(pending.issues.some((item) => item.code === 'cover_missing'), false);
+  }
 });
 
 test('allows approval and publication without a project description', () => {

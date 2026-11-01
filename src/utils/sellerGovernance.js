@@ -12,18 +12,12 @@ export const SELLER_APPLICATION_LABELS = Object.freeze({
 
 const text = (value) => String(value ?? '').trim();
 const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(value));
-const validPhone = (value) => text(value).replace(/\D/g, '').length >= 10;
 
 export function getSellerApplicationGovernance(application = {}, properties = []) {
   const status = text(application.status).toLowerCase() || SELLER_APPLICATION_STATUS.PENDING;
   const requirements = [
     { id: 'businessName', label: 'Business name', valid: text(application.businessName).length >= 2 },
-    { id: 'businessType', label: 'Business type', valid: text(application.businessType).length > 0 },
-    { id: 'businessAddress', label: 'Business address', valid: text(application.businessAddress).length >= 5 },
-    { id: 'contactPerson', label: 'Contact person', valid: text(application.contactPerson).length >= 2 },
-    { id: 'contactPhone', label: 'Contact phone', valid: validPhone(application.contactPhone || application.userPhone) },
     { id: 'contactEmail', label: 'Contact email', valid: validEmail(application.contactEmail || application.userEmail) },
-    { id: 'description', label: 'Business description', valid: text(application.description).length >= 10 },
     { id: 'account', label: 'Applicant account', valid: text(application.userId || application.id).length > 0 }
   ];
   const blockers = requirements.filter((item) => !item.valid).map((item) => ({ id: item.id, message: `${item.label} is missing or invalid.` }));

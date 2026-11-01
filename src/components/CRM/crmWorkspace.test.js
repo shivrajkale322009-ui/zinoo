@@ -64,9 +64,9 @@ test('LeadTable provides summary metrics, quick filters, mobile cards, and mobil
   assert.ok(code.includes("!hiddenColumns.includes('Next Follow-up')"));
 });
 
-test('AdminPanel includes the Lead Management section right below WhatsApp leads', () => {
+test('AdminPanel includes Lead CRM before WhatsApp leads', () => {
   const adminCode = readFileSync(resolve(currentDir, '../AdminPanel.jsx'), 'utf8');
-  assert.ok(adminCode.includes("label: 'Lead Management'"));
+  assert.ok(adminCode.includes("label: 'Lead CRM'"));
   assert.ok(adminCode.includes("key: 'crm_leads'"));
   assert.ok(adminCode.includes('<LeadManagementWorkspace'));
 
@@ -74,7 +74,7 @@ test('AdminPanel includes the Lead Management section right below WhatsApp leads
   const whatsappPos = adminCode.indexOf("key: 'whatsapp'");
   const crmPos = adminCode.indexOf("key: 'crm_leads'");
   assert.ok(whatsappPos > 0);
-  assert.ok(crmPos > whatsappPos, 'CRM Leads section must appear after WhatsApp Leads');
+  assert.ok(crmPos > 0 && crmPos < whatsappPos, 'Lead CRM must appear before WhatsApp Leads');
 });
 
 test('NoteText preserves text content before and after date tokens without dropping notes', () => {
@@ -82,5 +82,52 @@ test('NoteText preserves text content before and after date tokens without dropp
   assert.ok(code.includes('DATE_SPLIT'));
   assert.ok(code.includes('filter(Boolean)'));
   assert.ok(code.includes('crm-note-date-pill'));
+});
+
+test('LeadNotesSection provides unified note editing, date shortcuts, and call note badges', () => {
+  const code = read('LeadNotesSection.jsx');
+  assert.ok(code.includes('export default function LeadNotesSection'));
+  assert.ok(code.includes('updateNoteWithDate'));
+  assert.ok(code.includes('note_edited'));
+  assert.ok(code.includes('note_added'));
+  assert.ok(code.includes('sendCRMLeadNote'));
+  assert.ok(code.includes('Call note'));
+  assert.ok(code.includes('callActivityId'));
+});
+
+test('LeadQuickNote integrates with unified LeadNotesSection and shows call note tag', () => {
+  const code = read('LeadQuickNote.jsx');
+  assert.ok(code.includes('LeadNotesSection'));
+  assert.ok(code.includes('Call note'));
+  assert.ok(code.includes('crm-note-dialog'));
+});
+
+test('LogCallModal implements manual call logging with outcomes, notes, and follow-ups', () => {
+  const code = read('LogCallModal.jsx');
+  assert.ok(code.includes('export default function LogCallModal'));
+  assert.ok(code.includes('recordDialerCall'));
+  assert.ok(code.includes('CALL_OUTCOMES'));
+  assert.ok(code.includes('updateNoteWithDate'));
+  assert.ok(code.includes('Previous notes'));
+});
+
+test('LeadManagementWorkspace integrates built-in ZinooDialer with note sync', () => {
+  const code = read('LeadManagementWorkspace.jsx');
+  assert.ok(code.includes('ZinooDialerPreview'));
+  assert.ok(code.includes('handleCallLogged'));
+  assert.ok(code.includes('onCallLogged={handleCallLogged}'));
+});
+
+test('ZinooDialerPreview implements in-call screen, hang-up, wrap-up notes, and callable sync', () => {
+  const dialerCode = readFileSync(resolve(currentDir, '../Finance/ZinooDialerPreview.jsx'), 'utf8');
+  assert.ok(dialerCode.includes('startCall'));
+  assert.ok(dialerCode.includes('endCall'));
+  assert.ok(dialerCode.includes('recordDialerCall'));
+  assert.ok(dialerCode.includes('formatTimer'));
+  assert.ok(dialerCode.includes('updateNoteWithDate'));
+  assert.ok(dialerCode.includes('CALL_OUTCOMES'));
+  assert.ok(dialerCode.includes('existingNotes'));
+  assert.ok(dialerCode.includes('Previous notes'));
+  assert.ok(dialerCode.includes('zinoo-dialer-existing-notes-section'));
 });
 

@@ -10,11 +10,11 @@ export default function BuyerDetailSection({ title, icon: Icon, className = '', 
       <h3 className="buyer-detail-heading">
         <button type="button" className="buyer-detail-toggle" aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded((value) => !value)}>
           <span className="buyer-detail-title-group">
-            {Icon && <Icon size={18} strokeWidth={1.8} className="buyer-detail-category-icon" aria-hidden="true" />}
+            {Icon && <span className="buyer-detail-category-icon-tile"><Icon size={19} strokeWidth={1.9} className="buyer-detail-category-icon" aria-hidden="true" /></span>}
             <span className="buyer-detail-title-text">{title}</span>
           </span>
           <span className="buyer-detail-chevron-circle">
-            <ChevronDown size={15} strokeWidth={2} aria-hidden="true" />
+            <ChevronDown size={21} strokeWidth={3} aria-hidden="true" />
           </span>
         </button>
       </h3>

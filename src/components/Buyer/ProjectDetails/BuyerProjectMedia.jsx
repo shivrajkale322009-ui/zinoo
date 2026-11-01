@@ -50,7 +50,6 @@ export default function BuyerProjectMedia({
     return (
       <BuyerDetailSection title="Documents" icon={FileText} className="premium-documents-section" style={{ order }}>
         {visibleDocuments.length > 0 ? <>
-        <div className="reference-section-title"><button type="button" onClick={() => onViewDocument(visibleDocuments[0])}>View all</button></div>
         <div className="buyer-document-list">
             {visibleDocuments.map((document) => (
               <article key={document.id || document.url}>

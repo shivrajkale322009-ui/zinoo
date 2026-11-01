@@ -38,7 +38,9 @@
     "@capacitor/app": "^6.0.2",
     "@capacitor/cli": "^6.2.0",
     "@capacitor/core": "^6.2.0",
+    "@capacitor/filesystem": "^6.0.4",
     "@capacitor/keyboard": "^6.0.3",
+    "@capacitor/share": "^6.0.4",
     "@capacitor/status-bar": "^6.0.2",
     "@capawesome/capacitor-app-update": "6.1.0",
     "@capgo/capacitor-updater": "6.51.23",
@@ -46,6 +48,7 @@
     "firebase": "^12.17.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.400.0",
+    "pdfjs-dist": "^6.4.299",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-leaflet": "^4.2.1"

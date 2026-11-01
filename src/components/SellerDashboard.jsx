@@ -3,6 +3,7 @@ import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage
 import {
   BarChart3,
   Building,
+  Building2,
   Calendar,
   Check,
   ChevronRight,
@@ -41,6 +42,7 @@ import CashbackWorkspace from './CashbackWorkspace';
 import { getPropertyDisplayModel } from '../utils/propertyDisplayModel';
 import PropertyDisplayEditor from './PropertyDisplayEditor';
 import PropertyRejectionModal from './PropertyRejectionModal';
+import FlatListingsManager from './FlatListingsManager';
 import UserAvatar from './UserAvatar';
 import { normalizeStringList } from '../utils/stringList';
 import SellerProfileHub, { SellerSettingsPage } from './SellerProfileHub';
@@ -131,7 +133,6 @@ const withSellerPreviewFields = (project) => {
       basic: {
         ...(project.display?.basic || {}),
         projectName: project.name || '',
-        shortDescription: project.description || '',
         location: locationLabel,
         village: project.village || '',
         taluka: project.taluka || '',
@@ -209,6 +210,7 @@ function SellerDashboard({
   user,
   updateProject,
   addProject,
+  addFlatListing,
   isAdminView = false,
   selectedSeller = null,
   initialTab = selectedSeller?.initialSellerTab || 'projects',
@@ -276,8 +278,7 @@ function SellerDashboard({
       const projectId = project.id || project.name || 'listing';
       const projectName = project.name || 'Listing';
       const alerts = [];
-      if (!(project.thumbnail || project.heroImage)) alerts.push({ id: `missing-image-${projectId}`, recipientId, title: `${projectName} needs images`, message: 'Add a cover image to improve buyer trust and listing visibility.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
-      if (!Array.isArray(project.documents) || !project.documents.length) alerts.push({ id: `missing-documents-${projectId}`, recipientId, title: `${projectName} needs verification`, message: 'Upload the required documents before publishing this listing.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
+      if (!Array.isArray(project.documents) || !project.documents.length) alerts.push({ id: `missing-documents-${projectId}`, recipientId, title: `${projectName} needs verification`, message: '📄 Upload the required documents before publishing this listing.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
       if (!(project.village || project.area || project.locality)) alerts.push({ id: `missing-location-${projectId}`, recipientId, title: `${projectName} needs a location`, message: 'Add the property location so buyers can find this listing.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
       if (toNumber(project.startingPrice) <= 0) alerts.push({ id: `missing-price-${projectId}`, recipientId, title: `${projectName} needs pricing`, message: 'Add a valid starting price before submitting this listing.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
       if (getProjectApprovalStatus(project) === PROPERTY_STATUS.REJECTED) alerts.push({ id: `listing-rejected-${projectId}`, recipientId, title: `${projectName} requires changes`, message: project.rejectionReason || project.reviewNote || 'Review the listing feedback and correct the highlighted information.', transient: true, read: false, createdAt: project.updatedAt || project.createdAt });
@@ -363,9 +364,28 @@ function SellerDashboard({
       cashbackPerGuntha: Math.max(0, toNumber(editingProject.cashbackPerGuntha ?? editingProject.cashbackAmount)),
       status: isAdminView ? editingProject.status : PROPERTY_STATUS.PENDING
       })), { authoritativeName: editingProject.name, previousName: editingProject.display?.basic?.projectName });
-      await updateProject(updatedProject);
+      const originalProject = myProjects.find((project) => project.id === editingProject.id) || editingProject;
+      const preserveAboutField = (next, original, key) => {
+        const result = { ...(next || {}) };
+        if (Object.hasOwn(original || {}, key)) result[key] = original[key];
+        else delete result[key];
+        return result;
+      };
+      const sellerSafeProject = {
+        ...updatedProject,
+        display: {
+          ...(updatedProject.display || {}),
+          basic: preserveAboutField(updatedProject.display?.basic, originalProject.display?.basic, 'shortDescription'),
+          overview: preserveAboutField(updatedProject.display?.overview, originalProject.display?.overview, 'body')
+        }
+      };
+      if (Object.hasOwn(originalProject, 'description')) sellerSafeProject.description = originalProject.description;
+      else delete sellerSafeProject.description;
+      if (Object.hasOwn(originalProject, 'shortDescription')) sellerSafeProject.shortDescription = originalProject.shortDescription;
+      else delete sellerSafeProject.shortDescription;
+      await updateProject(sellerSafeProject);
       setPropertyEditorDirty(false);
-      setEditingProject(updatedProject);
+      setEditingProject(sellerSafeProject);
       showToast();
       return true;
     } catch (error) {
@@ -652,6 +672,9 @@ function SellerDashboard({
           <button type="button" className={`seller-sidebar-link ${activeTab === 'projects' ? 'active' : ''}`} onClick={() => selectTab('projects')}>
             <Building size={17} /> Projects
           </button>
+          <button type="button" className={`seller-sidebar-link ${activeTab === 'flats' ? 'active' : ''}`} onClick={() => selectTab('flats')}>
+            <Building2 size={17} /> Flats
+          </button>
           <button type="button" className={`seller-sidebar-link ${activeTab === 'add' ? 'active' : ''}`} onClick={() => selectTab('add')}>
             <ListPlus size={17} /> Create listing
           </button>
@@ -691,7 +714,15 @@ function SellerDashboard({
           mediaUploading={mediaUploading} mediaError={mediaError} onMediaUpload={handleMediaUpload} documentUploading={documentUploading} documentError={documentError} onDocumentUpload={handleDocumentUpload} onRemoveDocument={removeDraftDocument} autoDetectHighway={isAdminView} isDirty={propertyEditorDirty} onDirtyChange={setPropertyEditorDirty} submitError={projectSubmitError}
         />
       )
-      : activeTab === 'cashbacks' ? (
+      : activeTab === 'flats' ? (
+        <FlatListingsManager
+          mode="seller"
+          user={user}
+          isAdmin={isAdminView}
+          ownerId={selectedSeller?.id || user?.uid || ''}
+          onCreate={addFlatListing}
+        />
+      ) : activeTab === 'cashbacks' ? (
         <CashbackWorkspace role="seller" cashbacks={cashbacks} />
           ) : activeTab === 'projects' && isAndroidLayout ? (
         <section className="seller-mobile-projects-page" aria-label="Projects">
@@ -850,8 +881,8 @@ function SellerDashboard({
             <button type="button" onClick={() => { const project = projectActionsProject; setProjectActionsProject(null); handleEditClick(project); }}><Edit size={20} /><span>Edit project</span></button>
             {isAdminView && projectActionsProject.status === PROPERTY_STATUS.PENDING && <button type="button" disabled={listingActionKey === `approve-${projectActionsProject.id}`} onClick={async () => { await handleApproveProject(projectActionsProject.id); setProjectActionsProject(null); }}>{listingActionKey === `approve-${projectActionsProject.id}` ? <><LoaderCircle className="button-spinner" size={20} /><span>Approving…</span></> : <><ShieldCheck size={20} /><span>Approve</span></>}</button>}
             {isAdminView && projectActionsProject.status === PROPERTY_STATUS.PENDING && <button type="button" onClick={() => { setPropertyPendingRejection(projectActionsProject); setProjectActionsProject(null); }}><ShieldX size={20} /><span>Reject submission</span></button>}
-            {isAdminView && [PROPERTY_STATUS.APPROVED, PROPERTY_STATUS.INACTIVE].includes(projectActionsProject.status) && <button type="button" disabled={listingActionKey === `${PROPERTY_STATUS.ACTIVE}-${projectActionsProject.id}`} onClick={async () => { await handleListingStatus(projectActionsProject.id, PROPERTY_STATUS.ACTIVE); setProjectActionsProject(null); }}>{listingActionKey === `${PROPERTY_STATUS.ACTIVE}-${projectActionsProject.id}` ? <><LoaderCircle className="button-spinner" size={20} /><span>Activating…</span></> : <><ShieldCheck size={20} /><span>Activate</span></>}</button>}
-            {isAdminView && projectActionsProject.status === PROPERTY_STATUS.ACTIVE && <button type="button" onClick={() => { handleListingStatus(projectActionsProject.id, PROPERTY_STATUS.INACTIVE); setProjectActionsProject(null); }}><X size={20} /><span>Deactivate</span></button>}
+            {isAdminView && [PROPERTY_STATUS.APPROVED, PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD].includes(projectActionsProject.status) && <button type="button" disabled={listingActionKey === `${PROPERTY_STATUS.ACTIVE}-${projectActionsProject.id}`} onClick={async () => { await handleListingStatus(projectActionsProject.id, PROPERTY_STATUS.ACTIVE); setProjectActionsProject(null); }}>{listingActionKey === `${PROPERTY_STATUS.ACTIVE}-${projectActionsProject.id}` ? <><LoaderCircle className="button-spinner" size={20} /><span>Activating…</span></> : <><ShieldCheck size={20} /><span>{projectActionsProject.status === PROPERTY_STATUS.SOLD ? 'Reactivate' : 'Activate'}</span></>}</button>}
+            {isAdminView && [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD].includes(projectActionsProject.status) && <button type="button" onClick={() => { handleListingStatus(projectActionsProject.id, PROPERTY_STATUS.INACTIVE); setProjectActionsProject(null); }}><X size={20} /><span>Deactivate</span></button>}
             {isAdminView && [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.APPROVED].includes(projectActionsProject.status) && <button type="button" onClick={() => { handleListingStatus(projectActionsProject.id, PROPERTY_STATUS.SOLD); setProjectActionsProject(null); }}><Check size={20} /><span>Mark sold</span></button>}
           </section>
         </div>
@@ -898,6 +929,9 @@ function SellerDashboard({
         <nav className="seller-mobile-nav m3-bottom-navigation" aria-label="Seller navigation">
           <button type="button" className={activeTab === 'projects' ? 'active' : ''} aria-current={activeTab === 'projects' ? 'page' : undefined} onClick={() => selectTab('projects')}>
             <Building size={24} /><span>Projects</span>
+          </button>
+          <button type="button" className={activeTab === 'flats' ? 'active' : ''} aria-current={activeTab === 'flats' ? 'page' : undefined} onClick={() => selectTab('flats')}>
+            <Building2 size={24} /><span>Flats</span>
           </button>
           <button type="button" className={`seller-mobile-add-tab ${activeTab === 'add' ? 'active' : ''}`} aria-current={activeTab === 'add' ? 'page' : undefined} onClick={() => selectTab('add')} aria-label="Create new listing">
             <Plus size={25} /><span>Add Project</span>

@@ -20,9 +20,17 @@ const layouts = 'layouts';
 const PROJECT_CACHE_TTL_MS = 5 * 60 * 1000;
 let activeProjectsCache = null;
 let activeProjectsRequest = null;
+let spatialTileIndex = null;
+let spatialIndexTimestamp = 0;
+const boundsQueryCache = new Map();
+const MAX_BOUNDS_CACHE = 30;
+const SPATIAL_TILE_DEG = 0.05; // ~5.5km grid cells
 
 const invalidateActiveProjectsCache = () => {
   activeProjectsCache = null;
+  spatialTileIndex = null;
+  spatialIndexTimestamp = 0;
+  boundsQueryCache.clear();
 };
 
 const loadActiveProjects = async () => {
@@ -184,16 +192,68 @@ export async function deleteProject(projectId) {
   invalidateActiveProjectsCache();
 }
 
+function buildSpatialTileIndex(projectsList) {
+  const index = new Map();
+  for (const project of projectsList) {
+    if (!isProjectPublishable(project)) continue;
+    const coord = getProjectCoordinates(project);
+    if (!coord) continue;
+    const tLat = Math.floor(coord.lat / SPATIAL_TILE_DEG);
+    const tLng = Math.floor(coord.lng / SPATIAL_TILE_DEG);
+    const key = `${tLat}:${tLng}`;
+    let tile = index.get(key);
+    if (!tile) {
+      tile = [];
+      index.set(key, tile);
+    }
+    tile.push({ project, lat: coord.lat, lng: coord.lng });
+  }
+  return index;
+}
+
 export async function loadProjectsInBounds(sw, ne) {
+  if (!sw || !ne) return [];
+  const cacheKey = `${Number(sw.lat).toFixed(3)}:${Number(sw.lng).toFixed(3)}:${Number(ne.lat).toFixed(3)}:${Number(ne.lng).toFixed(3)}`;
+  if (boundsQueryCache.has(cacheKey)) {
+    return boundsQueryCache.get(cacheKey);
+  }
+
   const activeProjects = await loadActiveProjects();
-  return activeProjects
-    .filter(isProjectPublishable)
-    .filter((project) => {
-      const position = getProjectCoordinates(project);
-      return position
-        && position.lat >= sw.lat
-        && position.lat <= ne.lat
-        && position.lng >= sw.lng
-        && position.lng <= ne.lng;
-    });
+  if (!spatialTileIndex || spatialIndexTimestamp !== activeProjectsCache?.loadedAt) {
+    spatialTileIndex = buildSpatialTileIndex(activeProjects);
+    spatialIndexTimestamp = activeProjectsCache?.loadedAt || Date.now();
+    boundsQueryCache.clear();
+  }
+
+  const minLatTile = Math.floor(sw.lat / SPATIAL_TILE_DEG);
+  const maxLatTile = Math.floor(ne.lat / SPATIAL_TILE_DEG);
+  const minLngTile = Math.floor(sw.lng / SPATIAL_TILE_DEG);
+  const maxLngTile = Math.floor(ne.lng / SPATIAL_TILE_DEG);
+
+  const results = [];
+  const seenIds = new Set();
+
+  for (let lat = minLatTile; lat <= maxLatTile; lat++) {
+    for (let lng = minLngTile; lng <= maxLngTile; lng++) {
+      const tile = spatialTileIndex.get(`${lat}:${lng}`);
+      if (!tile) continue;
+      for (let i = 0; i < tile.length; i++) {
+        const item = tile[i];
+        if (item.lat >= sw.lat && item.lat <= ne.lat && item.lng >= sw.lng && item.lng <= ne.lng) {
+          if (!seenIds.has(item.project.id)) {
+            seenIds.add(item.project.id);
+            results.push(item.project);
+          }
+        }
+      }
+    }
+  }
+
+  if (boundsQueryCache.size >= MAX_BOUNDS_CACHE) {
+    const oldestKey = boundsQueryCache.keys().next().value;
+    boundsQueryCache.delete(oldestKey);
+  }
+  boundsQueryCache.set(cacheKey, results);
+
+  return results;
 }

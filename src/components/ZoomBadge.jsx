@@ -3,7 +3,7 @@ import './ZoomBadge.css';
 
 const normalizeZoom = (zoom) => {
   const value = Number(zoom);
-  return Number.isFinite(value) ? value.toFixed(1) : null;
+  return Number.isFinite(value) ? value.toFixed(3) : null;
 };
 
 function ZoomBadge({ zoom, className = '' }) {

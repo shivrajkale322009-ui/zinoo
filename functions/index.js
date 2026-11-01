@@ -4,20 +4,25 @@ const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { defineSecret, defineString } = require('firebase-functions/params');
 const { initializeApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
-const { FieldValue, getFirestore } = require('firebase-admin/firestore');
+const { FieldValue, Timestamp, getFirestore } = require('firebase-admin/firestore');
 const { getStorage } = require('firebase-admin/storage');
+const { getMessaging } = require('firebase-admin/messaging');
 const { randomUUID } = require('node:crypto');
-const { createHmac, timingSafeEqual } = require('node:crypto');
-const { PROPERTY_STATUS } = require('./propertyStatus');
+const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
+const { PROPERTY_STATUS, normalizePropertyStatus } = require('./propertyStatus');
 const { deletePropertyResources } = require('./propertyDeletion');
-const { TEMPLATE_ID, ASSISTANT_TEMPLATE_ID, invokeProjectAnalysisTemplate, invokeProjectAssistantTemplate, projectFingerprint } = require('./aiService');
+const { TEMPLATE_ID, ASSISTANT_TEMPLATE_ID, invokeProjectAnalysisTemplate, invokeProjectAssistantTemplate, invokeBuyerAssistantTemplate, projectFingerprint, isMutableBusinessDataQuestion } = require('./aiService');
 const { detectNearestHighway } = require('./highwayDetection');
 const { validateDeveloperProfileUpdate } = require('./developerProfile');
 const { createPublicProjectSeoHandler } = require('./publicProjectSeo');
 const { createPublicProjectProjectionHandler } = require('./publicProjectProjection');
 const { sendTemplate, sendText, toE164, normalizeE164, buildTemplateComponents, uploadTemplateImage } = require('./whatsappService');
+const { createAdminRequestGuard } = require('./adminRequestGuard');
+const { createFlatListingHandler } = require('./flatListingCreation');
+const { createDealDeskHandlers } = require('./dealDeskFunctions');
 
 const app = initializeApp();
+Object.assign(exports, createDealDeskHandlers({ db, onCall, HttpsError, callableOptions }));
 // Enterprise stores the marketplace and lead directory. Standard isolates
 // WhatsApp templates and delivery records.
 const db = getFirestore(app, 'default');
@@ -28,14 +33,40 @@ const ALLOWED_ORIGINS = Object.freeze([
   'https://www.zinoo.in',
   'https://flinok.in',
   'https://druvio.web.app',
+  // Capacitor serves the Android WebView from localhost, not the public site origin.
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
   'http://localhost:3000',
+  'http://localhost:3001',
   'http://localhost:5173'
 ]);
 const callableOptions = {
   region: 'us-central1',
   cors: ALLOWED_ORIGINS
 };
+exports.createNativeAuthSessionToken = onCall({
+  ...callableOptions
+}, async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError('unauthenticated', 'Sign in to connect the Zinoo dialer.');
+
+  const auth = getAuth(app);
+  const user = await auth.getUser(uid);
+  if (user.disabled) throw new HttpsError('permission-denied', 'This Zinoo account is disabled.');
+
+  try {
+    const customToken = await auth.createCustomToken(uid, user.customClaims || {});
+    return { customToken };
+  } catch (error) {
+    console.error(`[createNativeAuthSessionToken] Could not sign custom token for ${uid}:`, error.message);
+    throw new HttpsError('failed-precondition', 'Service account requires Service Account Token Creator role to issue dialer session tokens.');
+  }
+});
 Object.assign(exports, require('./metaCapiFunctions')({ db, marketingDb, callableOptions }));
+Object.assign(exports, require('./dialerCalls').createDialerCallHandlers({
+  db, onCall, HttpsError, FieldValue, Timestamp, callableOptions
+}));
 exports.publicProjectSeo = onRequest({ region: 'us-central1', timeoutSeconds: 30, memory: '256MiB' }, createPublicProjectSeoHandler(db));
 exports.projectPublicProjection = onDocumentWritten({
   document: 'projects/{projectId}',
@@ -44,6 +75,57 @@ exports.projectPublicProjection = onDocumentWritten({
   timeoutSeconds: 60,
   memory: '256MiB'
 }, createPublicProjectProjectionHandler(db));
+
+// Storage Rules can only read the standard `(default)` Firestore database.
+// Keep a minimal, server-authored authorization projection there because the
+// Enterprise user profiles live in the separate `default` database.
+exports.syncFlatListingStorageAccess = onDocumentWritten({
+  document: 'users/{userId}',
+  database: 'default',
+  region: 'us-central1',
+  timeoutSeconds: 60,
+  memory: '256MiB'
+}, async (event) => {
+  const userId = event.params.userId;
+  const accessRef = marketingDb.collection('flat_listing_storage_access').doc(userId);
+  const after = event.data?.after;
+  if (!after?.exists) {
+    await accessRef.delete();
+    return;
+  }
+  const profile = after.data();
+  const permissions = permissionsOf(profile);
+  await accessRef.set({
+    seller: isValidSeller(profile),
+    admin: permissions.admin && !profile.deleted && !profile.disabled,
+    updatedAt: FieldValue.serverTimestamp()
+  });
+});
+
+exports.syncFlatListingVisibility = onDocumentWritten({
+  document: 'flatListings/{listingId}',
+  database: 'default',
+  region: 'us-central1',
+  timeoutSeconds: 60,
+  memory: '256MiB'
+}, async (event) => {
+  const listingId = event.params.listingId;
+  const visibilityRef = marketingDb.collection('flat_listing_visibility').doc(listingId);
+  const after = event.data?.after;
+  if (!after?.exists) {
+    await visibilityRef.delete();
+    return;
+  }
+  const listing = after.data();
+  await visibilityRef.set({
+    ownerId: typeof listing.ownerId === 'string' ? listing.ownerId : '',
+    public: listing.propertyType === 'flat'
+      && listing.transactionType === 'buy'
+      && listing.status === 'active',
+    updatedAt: FieldValue.serverTimestamp()
+  });
+});
+
 const googleMapsServerApiKey = defineSecret('GOOGLE_MAPS_SERVER_API_KEY');
 const whatsappAccessToken = defineSecret('WHATSAPP_ACCESS_TOKEN');
 const whatsappPhoneNumberId = defineSecret('WHATSAPP_PHONE_NUMBER_ID');
@@ -51,6 +133,80 @@ const whatsappBusinessAccountId = defineString('WHATSAPP_BUSINESS_ACCOUNT_ID', {
 const whatsappVerifyToken = defineSecret('WHATSAPP_VERIFY_TOKEN');
 const metaAppSecret = defineSecret('META_APP_SECRET');
 const REVIEW_FIELDS = new Set(['status', 'reviewedAt', 'reviewedBy', 'approvedAt', 'approvedBy', 'activatedAt', 'activatedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason']);
+let buyerInventoryCache = { expiresAt: 0, locations: [], listings: [], projectCount: null };
+
+async function getBuyerInventoryContext() {
+  if (buyerInventoryCache.expiresAt > Date.now()) return buyerInventoryCache;
+  const activeProjectsQuery = db.collection('publicProjects').where('status', '==', 'active');
+  const [activeProjects, activeProjectCount] = await Promise.all([
+    activeProjectsQuery.limit(100).get(),
+    activeProjectsQuery.count().get()
+  ]);
+  const listings = activeProjects.docs.map((document) => {
+    const data = document.data();
+    const text = (value, limit = 120) => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : '';
+    return {
+      id: document.id,
+      name: text(data.projectName),
+      slug: text(data.canonicalSlug || data.slug),
+      location: text(data.location, 220),
+      locality: text(data.locality),
+      village: text(data.village),
+      taluka: text(data.taluka),
+      city: text(data.city),
+      district: text(data.district),
+      propertyType: text(data.propertyType || data.plotType || data.landType),
+      startingPrice: Number.isFinite(data.startingPrice) ? data.startingPrice : null,
+      pricePerSqFt: Number.isFinite(data.pricePerSqFt) ? data.pricePerSqFt : null,
+      plotAreaMinSqFt: Number.isFinite(data.plotAreaMinSqFt) ? data.plotAreaMinSqFt : null,
+      plotAreaMaxSqFt: Number.isFinite(data.plotAreaMaxSqFt) ? data.plotAreaMaxSqFt : null,
+      landZone: text(data.landZone),
+      naStatus: text(data.naStatus),
+      amenities: Array.isArray(data.amenities) ? data.amenities.filter((value) => typeof value === 'string').map((value) => value.trim().slice(0, 80)).filter(Boolean).slice(0, 12) : [],
+      remainingPlots: Number.isFinite(data.remainingPlots) ? data.remainingPlots : null,
+      verified: data.verified === true
+    };
+  });
+  const locations = [...new Set(listings.flatMap((listing) => {
+    const localities = [listing.village, listing.locality, listing.taluka]
+      .filter((value) => typeof value === 'string' && value.trim())
+      .map((value) => value.trim().slice(0, 100));
+    return localities.length ? localities : [listing.location].filter(Boolean);
+  }))].sort().slice(0, 40);
+  buyerInventoryCache = { expiresAt: Date.now() + 5 * 60 * 1000, locations, listings, projectCount: activeProjectCount.data().count };
+  return buyerInventoryCache;
+}
+
+function answerBuyerProjectCount(question, inventory, language) {
+  if (inventory.projectCount === null || !/\b(?:how|hwo)\s+many\b|count of|किती/i.test(question)
+    || !/project|listing|propert|प्रकल्प|प्रोजेक्ट|लिस्टिंग|मालमत्ता/i.test(question)) return null;
+  const normalize = (value) => String(value || '').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const normalizedQuestion = normalize(question);
+  const matchedArea = inventory.locations
+    .filter((location) => normalizedQuestion.includes(normalize(location)))
+    .sort((left, right) => right.length - left.length)[0];
+  const areaMention = question.match(/\b(?:in|at|around|near)\s+([\p{L}\p{N}][\p{L}\p{N} .'-]{0,79}?)(?:\?|$)/iu)?.[1]?.trim();
+  if (matchedArea) {
+    const normalizedArea = normalize(matchedArea);
+    const matchingListings = inventory.listings.filter((listing) => [listing.location, listing.locality, listing.village, listing.taluka, listing.city, listing.district]
+      .some((value) => normalize(value).includes(normalizedArea)));
+    const projectsInArea = matchingListings.length;
+    const answer = language === 'mr'
+      ? `${matchedArea} येथे Zinoo चे ${projectsInArea} सक्रिय सार्वजनिक प्रकल्प आहेत.`
+      : `Zinoo has ${projectsInArea} active public ${projectsInArea === 1 ? 'project' : 'projects'} in ${matchedArea}.`;
+    return { answer, sourceType: 'zinoo_listings', sourceProjectIds: matchingListings.map((listing) => listing.id), unavailable: false };
+  }
+  if (areaMention) {
+    const answer = language === 'mr'
+      ? `${areaMention} येथे सध्या कोणताही सक्रिय सार्वजनिक प्रकल्प सापडला नाही. Zinoo कडे एकूण ${inventory.projectCount} सक्रिय सार्वजनिक प्रकल्प आहेत.`
+      : `I couldn't find an active public project in ${areaMention}. Zinoo currently has ${inventory.projectCount} active public ${inventory.projectCount === 1 ? 'listing' : 'listings'} overall.`;
+    return { answer, sourceType: 'zinoo_listings', sourceProjectIds: [], unavailable: true };
+  }
+  const answer = language === 'mr'
+    ? `Zinoo कडे सध्या ${inventory.projectCount} सक्रिय सार्वजनिक प्रकल्प आहेत.`
+    : `Zinoo currently has ${inventory.projectCount} active public ${inventory.projectCount === 1 ? 'listing' : 'listings'}.`;
+  return { answer, sourceType: 'zinoo_listings', sourceProjectIds: [], unavailable: false };
+}
 
 // The AI module is authored in TypeScript and compiled to lib/ before deploy.
 exports.askBusinessAI = require('./lib/ai').askBusinessAI;
@@ -63,6 +219,39 @@ const isValidSeller = (profile = {}) => {
   const status = [profile.status, profile.sellerStatus, profile.approvalStatus, profile.reviewStatus].map((v) => String(v || '').toLowerCase());
   return permissionsOf(profile).seller && !permissionsOf(profile).admin && !profile.deleted && !profile.disabled && !status.some((v) => ['pending', 'rejected', 'suspended', 'disabled', 'inactive', 'revoked', 'deleted'].includes(v));
 };
+
+exports.ensureFlatListingStorageAccess = onCall({ ...callableOptions }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  const uid = request.auth.uid;
+  const ownerId = typeof request.data?.listingOwnerId === 'string' ? request.data.listingOwnerId.trim() : '';
+  if (!ownerId || ownerId.includes('/')) throw new HttpsError('invalid-argument', 'A valid listing owner is required.');
+
+  const actorSnapshot = await db.collection('users').doc(uid).get();
+  if (!actorSnapshot.exists) throw new HttpsError('permission-denied', 'An approved Seller or Admin account is required.');
+  const actorProfile = actorSnapshot.data();
+  const admin = permissionsOf(actorProfile).admin && !actorProfile.deleted && !actorProfile.disabled;
+  const seller = isValidSeller(actorProfile);
+  if (!seller && !admin) throw new HttpsError('permission-denied', 'An approved Seller or Admin account is required.');
+  if (!admin && ownerId !== uid) throw new HttpsError('permission-denied', 'Sellers can only upload images for their own listings.');
+
+  if (admin && ownerId !== uid) {
+    const ownerSnapshot = await db.collection('users').doc(ownerId).get();
+    if (!ownerSnapshot.exists || !isValidSeller(ownerSnapshot.data())) {
+      throw new HttpsError('failed-precondition', 'Choose an approved Seller for this listing.');
+    }
+  }
+
+  await marketingDb.collection('flat_listing_storage_access').doc(uid).set({
+    seller,
+    admin,
+    updatedAt: FieldValue.serverTimestamp()
+  });
+  return { authorized: true };
+});
+
+exports.createFlatListing = onCall({ ...callableOptions }, createFlatListingHandler({
+  db, storage, FieldValue, HttpsError
+}));
 
 exports.detectNearestHighway = onCall({ ...callableOptions, secrets: [googleMapsServerApiKey], timeoutSeconds: 60 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
@@ -85,7 +274,6 @@ exports.detectNearestHighway = onCall({ ...callableOptions, secrets: [googleMaps
 const assertId = (id, label) => { if (typeof id !== 'string' || !id || id.includes('/')) throw new HttpsError('invalid-argument', `A valid ${label} is required.`); };
 const assertProject = (project = {}) => {
   if (typeof project.name !== 'string' || project.name.trim().length < 2) throw new HttpsError('invalid-argument', 'A valid property name is required.');
-  if (!(project.thumbnail || project.heroImage || project.coverImage)) throw new HttpsError('failed-precondition', 'A cover or hero image is required before publishing.');
   const lat = Number(project.latitude ?? project.location?.lat);
   const lng = Number(project.longitude ?? project.location?.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) throw new HttpsError('failed-precondition', 'Valid latitude and longitude are required before publishing.');
@@ -171,6 +359,278 @@ const assertAdmin = async (uid) => {
   }
 };
 
+const assertProjectAssistantAdmin = createAdminRequestGuard({
+  loadProfile: async (uid) => {
+    const profile = await db.collection('users').doc(uid).get();
+    return profile.exists ? profile.data() : null;
+  },
+  isAdmin: (profile) => permissionsOf(profile).admin,
+  HttpsError,
+});
+
+const PUSH_DESTINATIONS = new Set(['home', 'map', 'saved', 'cashback', 'nearby', 'support']);
+const pushDeviceRef = (token) => marketingDb.collection('push_devices')
+  .doc(createHash('sha256').update(token).digest('hex'));
+
+exports.registerBuyerPushDevice = onCall({ ...callableOptions, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in before registering this device.');
+  const token = typeof request.data?.token === 'string' ? request.data.token.trim() : '';
+  const savedProjectIds = Array.isArray(request.data?.savedProjectIds)
+    ? [...new Set(request.data.savedProjectIds.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test(id)))].slice(-100)
+    : [];
+  if (token.length < 100 || token.length > 4096) {
+    throw new HttpsError('invalid-argument', 'A valid Android notification token is required.');
+  }
+
+  const ref = pushDeviceRef(token);
+  const existing = await ref.get();
+  await ref.set({
+    uid: request.auth.uid,
+    token,
+    platform: 'android',
+    active: true,
+    savedProjectIds,
+    updatedAt: FieldValue.serverTimestamp(),
+    ...(!existing.exists ? { createdAt: FieldValue.serverTimestamp() } : {})
+  }, { merge: true });
+  return { registered: true, savedProjectCount: savedProjectIds.length };
+});
+
+exports.unregisterBuyerPushDevice = onCall({ ...callableOptions, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in to remove this device registration.');
+  const token = typeof request.data?.token === 'string' ? request.data.token.trim() : '';
+  if (token.length < 100 || token.length > 4096) throw new HttpsError('invalid-argument', 'A valid Android notification token is required.');
+  const ref = pushDeviceRef(token);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.data().uid !== request.auth.uid) return { unregistered: true };
+  await ref.update({ active: false, token: FieldValue.delete(), savedProjectIds: [], updatedAt: FieldValue.serverTimestamp() });
+  return { unregistered: true };
+});
+
+exports.recordBuyerPushOpen = onCall({ ...callableOptions, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in to record this notification open.');
+  const campaignId = typeof request.data?.campaignId === 'string' ? request.data.campaignId.trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,150}$/.test(campaignId)) throw new HttpsError('invalid-argument', 'Invalid campaign.');
+
+  const devices = await marketingDb.collection('push_devices').where('uid', '==', request.auth.uid).limit(25).get();
+  if (!devices.docs.some((device) => device.data().active === true)) {
+    throw new HttpsError('permission-denied', 'This account has no registered notification device.');
+  }
+  const campaignRef = marketingDb.collection('push_campaigns').doc(campaignId);
+  const openRef = campaignRef.collection('opens').doc(request.auth.uid);
+  const outcome = await marketingDb.runTransaction(async (transaction) => {
+    const [campaign, open] = await Promise.all([transaction.get(campaignRef), transaction.get(openRef)]);
+    if (!campaign.exists) throw new HttpsError('not-found', 'Notification campaign not found.');
+    if (open.exists) return { recorded: true, alreadyCounted: true };
+    const audience = campaign.data().audience || {};
+    if (audience.type === 'project_savers' && !devices.docs.some((device) => device.data().active === true
+      && Array.isArray(device.data().savedProjectIds)
+      && device.data().savedProjectIds.includes(audience.projectId))) {
+      throw new HttpsError('permission-denied', 'This account was not in the notification audience.');
+    }
+    transaction.create(openRef, { uid: request.auth.uid, openedAt: FieldValue.serverTimestamp() });
+    transaction.update(campaignRef, { openCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+    return { recorded: true, alreadyCounted: false };
+  });
+  return outcome;
+});
+
+exports.getBuyerPushAudienceSize = onCall({ ...callableOptions, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+  const projectId = typeof request.data?.projectId === 'string' ? request.data.projectId.trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,150}$/.test(projectId)) throw new HttpsError('invalid-argument', 'Choose a project.');
+  const snapshot = await marketingDb.collection('push_devices')
+    .where('savedProjectIds', 'array-contains', projectId)
+    .limit(10000)
+    .get();
+  const count = snapshot.docs.filter((device) => device.data().active === true && device.data().token).length;
+  return { projectId, registeredDevices: count };
+});
+
+exports.sendBuyerPushNotification = onCall({ ...callableOptions, cors: true, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+
+  const title = typeof request.data?.title === 'string' ? request.data.title.trim() : '';
+  const body = typeof request.data?.body === 'string' ? request.data.body.trim() : '';
+  const destination = request.data?.destination || '';
+  const audienceType = request.data?.audienceType === 'project_savers' ? 'project_savers' : 'all_android';
+  const projectId = typeof request.data?.projectId === 'string' ? request.data.projectId.trim() : '';
+  if (title.length < 2 || title.length > 80) {
+    throw new HttpsError('invalid-argument', 'Title must be between 2 and 80 characters.');
+  }
+  if (body.length < 2 || body.length > 240) {
+    throw new HttpsError('invalid-argument', 'Message must be between 2 and 240 characters.');
+  }
+  if (destination && !PUSH_DESTINATIONS.has(destination)) {
+    throw new HttpsError('invalid-argument', 'Choose a supported destination.');
+  }
+  if (audienceType === 'project_savers' && !/^[A-Za-z0-9_-]{1,150}$/.test(projectId)) {
+    throw new HttpsError('invalid-argument', 'Choose a project for this audience.');
+  }
+
+  let targetedDevices = [];
+  if (audienceType === 'project_savers') {
+    const snapshot = await marketingDb.collection('push_devices')
+      .where('savedProjectIds', 'array-contains', projectId)
+      .limit(10000)
+      .get();
+    targetedDevices = snapshot.docs.filter((device) => device.data().active === true && device.data().token);
+    if (!targetedDevices.length) {
+      throw new HttpsError('failed-precondition', 'No registered Android devices have saved this project yet.');
+    }
+  }
+
+  const campaignRef = marketingDb.collection('push_campaigns').doc();
+  const campaignAudience = audienceType === 'project_savers' ? { type: audienceType, projectId } : { type: audienceType };
+  await campaignRef.set({
+    title,
+    body,
+    destination: destination || null,
+    audience: campaignAudience,
+    totalRecipients: audienceType === 'project_savers' ? targetedDevices.length : null,
+    acceptedCount: null,
+    failedCount: null,
+    openCount: 0,
+    status: 'sending',
+    fcmMessageId: null,
+    createdBy: request.auth.uid,
+    createdAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+
+  const messageData = {
+    title,
+    body,
+    campaignId: campaignRef.id,
+    ...(destination ? { screen: destination } : {})
+  };
+  const message = {
+    data: {
+      ...messageData
+    },
+    android: { priority: 'high' }
+  };
+  let messageId = null;
+  let acceptedCount = null;
+  let failedCount = null;
+  try {
+    if (audienceType === 'project_savers') {
+      acceptedCount = 0;
+      failedCount = 0;
+      const messaging = getMessaging(app);
+      for (let offset = 0; offset < targetedDevices.length; offset += 500) {
+        const chunk = targetedDevices.slice(offset, offset + 500);
+        const response = await messaging.sendEachForMulticast({
+          ...message,
+          tokens: chunk.map((device) => device.data().token)
+        });
+        acceptedCount += response.successCount;
+        failedCount += response.failureCount;
+        const staleRefs = response.responses.flatMap((result, index) => result.success ? []
+          : ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'].includes(result.error?.code)
+            ? [chunk[index].ref] : []);
+        await Promise.all(staleRefs.map((ref) => ref.update({
+          active: false,
+          token: FieldValue.delete(),
+          savedProjectIds: [],
+          updatedAt: FieldValue.serverTimestamp()
+        }).catch(() => {})));
+      }
+      if (acceptedCount === 0) throw new Error('No registered devices accepted this notification.');
+    } else {
+      messageId = await getMessaging(app).send({ ...message, topic: 'all_users' });
+    }
+  } catch (error) {
+    console.error('[Zinoo Push] FCM send failed.', {
+      uid: request.auth.uid,
+      campaignId: campaignRef.id,
+      message: error?.message || String(error)
+    });
+    await campaignRef.update({
+      status: audienceType === 'project_savers' && acceptedCount > 0 ? 'partial' : 'failed',
+      acceptedCount,
+      failedCount,
+      failureReason: String(error?.code || 'messaging-error').slice(0, 80),
+      updatedAt: FieldValue.serverTimestamp()
+    }).catch((updateError) => console.error('[Zinoo Push] Failed to update campaign status.', updateError));
+    if (audienceType === 'project_savers' && acceptedCount > 0) {
+      return {
+        messageId: null,
+        campaignId: campaignRef.id,
+        audience: campaignAudience,
+        acceptedCount,
+        failedCount,
+        status: 'partial'
+      };
+    }
+    throw new HttpsError('internal', 'The push notification could not be sent. Please try again.');
+  }
+
+  await campaignRef.update({
+    status: 'accepted',
+    fcmMessageId: messageId,
+    acceptedCount: audienceType === 'project_savers' ? acceptedCount : null,
+    failedCount: audienceType === 'project_savers' ? failedCount : null,
+    acceptedAt: FieldValue.serverTimestamp(),
+    updatedAt: FieldValue.serverTimestamp()
+  });
+  console.info('[Zinoo Push] Admin sent buyer push notification.', {
+    uid: request.auth.uid,
+    campaignId: campaignRef.id,
+    destination: destination || null,
+    messageId
+  });
+  return {
+    messageId,
+    campaignId: campaignRef.id,
+    audience: campaignAudience,
+    acceptedCount,
+    failedCount,
+    status: 'accepted'
+  };
+});
+
+exports.getBuyerPushCampaignAnalytics = onCall({ ...callableOptions, timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+
+  const snapshot = await marketingDb.collection('push_campaigns')
+    .orderBy('createdAt', 'desc')
+    .limit(50)
+    .get();
+  const campaigns = snapshot.docs.map((doc) => {
+    const data = doc.data();
+    return {
+      id: doc.id,
+      title: data.title || '',
+      body: data.body || '',
+      audience: data.audience?.type || 'all_android',
+      projectId: data.audience?.projectId || null,
+      acceptedCount: Number.isInteger(data.acceptedCount) ? data.acceptedCount : null,
+      failedCount: Number.isInteger(data.failedCount) ? data.failedCount : null,
+      openCount: Number.isInteger(data.openCount) ? data.openCount : 0,
+      status: data.status || 'unknown',
+      destination: data.destination || null,
+      createdAt: data.createdAt?.toDate?.()?.toISOString() || null,
+      acceptedAt: data.acceptedAt?.toDate?.()?.toISOString() || null
+    };
+  });
+  return {
+    campaigns,
+    counts: {
+      total: campaigns.length,
+      accepted: campaigns.filter((campaign) => campaign.status === 'accepted').length,
+      partial: campaigns.filter((campaign) => campaign.status === 'partial').length,
+      failed: campaigns.filter((campaign) => campaign.status === 'failed').length,
+      sending: campaigns.filter((campaign) => campaign.status === 'sending').length,
+      opened: campaigns.reduce((sum, campaign) => sum + campaign.openCount, 0)
+    },
+    window: 'latest_50'
+  };
+});
+
 const CAMPAIGN_STATUSES = new Set(['DRAFT', 'QUEUED', 'SENDING', 'COMPLETED', 'FAILED', 'CANCELLED']);
 const RECIPIENT_STATUSES = new Set(['PENDING', 'SENT', 'DELIVERED', 'FAILED']);
 const safeCampaignName = (value) => typeof value === 'string' ? value.trim().slice(0, 120) : '';
@@ -251,23 +711,52 @@ exports.createWhatsAppCampaign = onCall({ ...callableOptions, timeoutSeconds: 12
   catch (error) { throw new HttpsError('invalid-argument', error.message); }
   let leadQuery = db.collection('leads');
   if (audience.type === 'project' && typeof audience.projectId === 'string') leadQuery = leadQuery.where('projectId', '==', audience.projectId);
-  if (audience.type === 'stage' && typeof audience.stage === 'string') leadQuery = leadQuery.where('stage', '==', audience.stage);
+  const selectedStages = Array.isArray(audience.stages)
+    ? [...new Set(audience.stages.filter((stage) => typeof stage === 'string' && stage.trim()).map((stage) => stage.trim()))].slice(0, 20)
+    : (typeof audience.stage === 'string' && audience.stage.trim() ? [audience.stage.trim()] : []);
+  if (audience.type === 'stage' && !selectedStages.length) throw new HttpsError('invalid-argument', 'Choose at least one lead stage.');
+  if (audience.type === 'stage' && selectedStages.length === 1) leadQuery = leadQuery.where('stage', '==', selectedStages[0]);
   const leadSnapshot = audience.type === 'custom'
     ? await Promise.all((Array.isArray(audience.leadIds) ? audience.leadIds.slice(0, 2000) : []).map((id) => db.collection('leads').doc(id).get()))
-    : (await leadQuery.get()).docs;
+    : audience.type === 'stage' && selectedStages.length > 1
+      ? (await leadQuery.get()).docs.filter((lead) => selectedStages.includes(lead.data().stage))
+      : (await leadQuery.get()).docs;
   const eligible = leadSnapshot
     .map((lead) => ({ id: lead.id, ...lead.data(), phoneNumber: toE164(lead.data().phone) }))
     .filter((lead) => lead.phoneNumber && lead.whatsappOptIn === true);
   if (!eligible.length) throw new HttpsError('failed-precondition', 'This audience has no opted-in leads with a valid phone number.');
   if (eligible.length > 2000) throw new HttpsError('resource-exhausted', 'V1 campaigns are limited to 2,000 recipients.');
   const campaignRef = marketingDb.collection('whatsapp_campaigns').doc();
-  await campaignRef.set({ name, templateId, headerMediaUrl, templateName: templateSnapshot.data().name, audience: { type: audience.type || 'all', projectId: audience.projectId || null, stage: audience.stage || null }, status: 'QUEUED', totalRecipients: eligible.length, sentCount: 0, deliveredCount: 0, failedCount: 0, createdBy: request.auth.uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  await campaignRef.set({ name, templateId, headerMediaUrl, templateName: templateSnapshot.data().name, audience: { type: audience.type || 'all', projectId: audience.projectId || null, stages: audience.type === 'stage' ? selectedStages : [], stage: selectedStages.length === 1 ? selectedStages[0] : null }, status: 'QUEUED', totalRecipients: eligible.length, sentCount: 0, deliveredCount: 0, failedCount: 0, createdBy: request.auth.uid, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
   for (let offset = 0; offset < eligible.length; offset += 400) {
     const batch = marketingDb.batch();
     eligible.slice(offset, offset + 400).forEach((lead) => batch.set(campaignRef.collection('recipients').doc(), { leadId: lead.id, leadName: String(lead.name || '').slice(0, 100), phoneNumber: lead.phoneNumber, status: 'PENDING', whatsappMessageId: null, errorMessage: null, sentAt: null, deliveredAt: null, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }));
     await batch.commit();
   }
   return { campaignId: campaignRef.id, recipientCount: eligible.length };
+});
+
+exports.deleteWhatsAppCampaign = onCall({ ...callableOptions, timeoutSeconds: 120 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+  const campaignId = typeof request.data?.campaignId === 'string' ? request.data.campaignId.trim() : '';
+  if (!campaignId || campaignId.includes('/')) throw new HttpsError('invalid-argument', 'Choose a valid campaign.');
+  const campaignRef = marketingDb.collection('whatsapp_campaigns').doc(campaignId);
+  const campaignSnapshot = await campaignRef.get();
+  if (!campaignSnapshot.exists) throw new HttpsError('not-found', 'This campaign no longer exists.');
+  const status = String(campaignSnapshot.data()?.status || '').toUpperCase();
+  if (!['COMPLETED', 'FAILED', 'CANCELLED'].includes(status)) {
+    throw new HttpsError('failed-precondition', 'A campaign can only be deleted after sending has finished.');
+  }
+  let recipients = await campaignRef.collection('recipients').limit(400).get();
+  while (!recipients.empty) {
+    const batch = marketingDb.batch();
+    recipients.docs.forEach((recipient) => batch.delete(recipient.ref));
+    await batch.commit();
+    recipients = await campaignRef.collection('recipients').limit(400).get();
+  }
+  await campaignRef.delete();
+  return { deleted: true };
 });
 
 exports.replyToWhatsAppConversation = onCall({ ...callableOptions, secrets: [whatsappAccessToken, whatsappPhoneNumberId] }, async (request) => {
@@ -288,6 +777,82 @@ exports.replyToWhatsAppConversation = onCall({ ...callableOptions, secrets: [wha
   } catch (error) {
     throw new HttpsError('failed-precondition', String(error.message || 'Meta did not accept this reply. The 24-hour customer service window may have expired.'));
   }
+});
+
+exports.sendCRMLeadNote = onCall({ ...callableOptions, secrets: [whatsappAccessToken, whatsappPhoneNumberId], timeoutSeconds: 30 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in before sending a customer message.');
+  await assertAdmin(request.auth.uid);
+  const leadId = typeof request.data?.leadId === 'string' ? request.data.leadId.trim() : '';
+  const noteId = typeof request.data?.noteId === 'string' ? request.data.noteId.trim() : '';
+  if (!leadId || leadId.includes('/') || !noteId || noteId.length > 150) throw new HttpsError('invalid-argument', 'Choose a valid lead note.');
+
+  const leadRef = db.collection('leads').doc(leadId);
+  const leadSnapshot = await leadRef.get();
+  if (!leadSnapshot.exists) throw new HttpsError('not-found', 'This lead no longer exists.');
+  const lead = leadSnapshot.data();
+  const existingNote = (Array.isArray(lead.notes) ? lead.notes : []).find((item) => item?.id === noteId);
+  if (!existingNote || existingNote.sendToCustomer !== true) throw new HttpsError('failed-precondition', 'This note is not marked to send to the customer.');
+  if (existingNote.customerMessageStatus === 'sent' || existingNote.customerMessageStatus === 'sending') throw new HttpsError('already-exists', 'This note has already been sent or is currently sending.');
+  const recipient = toE164(lead.whatsapp || lead.phone);
+  if (!recipient) throw new HttpsError('failed-precondition', 'This lead does not have a valid WhatsApp number.');
+
+  const conversationRef = marketingDb.collection('whatsapp_conversations').doc(recipient.replace(/^\+/, ''));
+  const conversationSnapshot = await conversationRef.get();
+  const conversation = conversationSnapshot.data() || {};
+  const inboundTimestamp = conversation.lastInboundAt || (conversation.lastMessageDirection === 'inbound' ? conversation.lastMessageAt : null);
+  const lastInboundAt = typeof inboundTimestamp?.toMillis === 'function' ? inboundTimestamp.toMillis() : Date.parse(inboundTimestamp || '');
+  if (!Number.isFinite(lastInboundAt) || Date.now() - lastInboundAt > 24 * 60 * 60 * 1000 || lastInboundAt > Date.now()) {
+    throw new HttpsError('failed-precondition', 'WhatsApp allows this note as a free-form message only within 24 hours of the customer’s last message. Use an approved template after that window.');
+  }
+
+  const claimed = await db.runTransaction(async (transaction) => {
+    const currentSnapshot = await transaction.get(leadRef);
+    if (!currentSnapshot.exists) throw new HttpsError('not-found', 'This lead no longer exists.');
+    const currentLead = currentSnapshot.data();
+    const currentNotes = Array.isArray(currentLead.notes) ? currentLead.notes : [];
+    const index = currentNotes.findIndex((item) => item?.id === noteId);
+    if (index < 0 || currentNotes[index].sendToCustomer !== true) throw new HttpsError('failed-precondition', 'This note is no longer available to send.');
+    if (['sent', 'sending'].includes(currentNotes[index].customerMessageStatus)) throw new HttpsError('already-exists', 'This note has already been sent or is currently sending.');
+    const body = String(currentNotes[index].text || '').trim();
+    if (!body || body.length > 4096) throw new HttpsError('failed-precondition', 'The note must contain between 1 and 4,096 characters to send on WhatsApp.');
+    const nextNotes = [...currentNotes];
+    nextNotes[index] = { ...nextNotes[index], customerMessageStatus: 'sending', customerMessageError: null };
+    transaction.update(leadRef, { notes: nextNotes, updatedAt: FieldValue.serverTimestamp() });
+    return { note: nextNotes[index], body, leadName: String(currentLead.name || '').slice(0, 120) };
+  });
+
+  const body = claimed.body;
+  let messageId;
+  try {
+    messageId = await sendText({ accessToken: whatsappAccessToken.value(), phoneNumberId: whatsappPhoneNumberId.value(), recipient, body });
+  } catch (error) {
+    await db.runTransaction(async (transaction) => {
+      const currentSnapshot = await transaction.get(leadRef);
+      if (!currentSnapshot.exists) return;
+      const currentNotes = Array.isArray(currentSnapshot.data().notes) ? currentSnapshot.data().notes : [];
+      const index = currentNotes.findIndex((item) => item?.id === noteId);
+      if (index < 0) return;
+      const nextNotes = [...currentNotes];
+      nextNotes[index] = { ...nextNotes[index], customerMessageStatus: 'failed', customerMessageError: String(error.message || 'Meta could not send this message.').slice(0, 300) };
+      transaction.update(leadRef, { notes: nextNotes, updatedAt: FieldValue.serverTimestamp() });
+    });
+    if (error instanceof HttpsError) throw error;
+    throw new HttpsError('failed-precondition', String(error.message || 'Meta could not send this message.'));
+  }
+  const sentAt = new Date().toISOString();
+  await db.runTransaction(async (transaction) => {
+    const currentSnapshot = await transaction.get(leadRef);
+    if (!currentSnapshot.exists) return;
+    const currentNotes = Array.isArray(currentSnapshot.data().notes) ? currentSnapshot.data().notes : [];
+    const index = currentNotes.findIndex((item) => item?.id === noteId);
+    if (index < 0) return;
+    const nextNotes = [...currentNotes];
+    nextNotes[index] = { ...nextNotes[index], customerMessageStatus: 'sent', customerMessageSentAt: sentAt, customerMessageId: messageId || null, customerMessageError: null };
+    transaction.update(leadRef, { notes: nextNotes, updatedAt: FieldValue.serverTimestamp() });
+  });
+  await conversationRef.collection('messages').doc(messageId || undefined).set({ direction: 'outbound', body, messageType: 'text', whatsappMessageId: messageId, sentBy: request.auth.uid, leadId, createdAt: FieldValue.serverTimestamp() });
+  await conversationRef.set({ phoneNumber: recipient, displayName: claimed.leadName || conversation.displayName || recipient, lastMessage: body, lastMessageDirection: 'outbound', lastMessageAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return { messageId };
 });
 
 exports.markWhatsAppConversationRead = onCall({ ...callableOptions }, async (request) => {
@@ -379,7 +944,7 @@ exports.whatsappWebhook = onRequest({ region: 'us-central1', secrets: [whatsappV
       const body = String(message.text?.body || message.button?.text || message.interactive?.button_reply?.title || `[${message.type || 'message'}]`).slice(0, 4096);
       const conversationRef = marketingDb.collection('whatsapp_conversations').doc(phoneNumber.replace(/^\+/, ''));
       await conversationRef.collection('messages').doc(message.id).set({ direction: 'inbound', body, messageType: String(message.type || 'unknown').slice(0, 50), whatsappMessageId: message.id, createdAt: FieldValue.serverTimestamp() }, { merge: true });
-      await conversationRef.set({ phoneNumber, displayName: String(contact?.profile?.name || phoneNumber).slice(0, 120), lastMessage: body, lastMessageDirection: 'inbound', lastMessageAt: FieldValue.serverTimestamp(), unreadCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      await conversationRef.set({ phoneNumber, displayName: String(contact?.profile?.name || phoneNumber).slice(0, 120), lastMessage: body, lastMessageDirection: 'inbound', lastMessageAt: FieldValue.serverTimestamp(), lastInboundAt: FieldValue.serverTimestamp(), unreadCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       inboundStored += 1;
     }
   }
@@ -443,30 +1008,177 @@ const chunkText = (text, size = 48) => {
   return chunks;
 };
 
+exports.chatWithBuyerAssistant = onCall({ ...callableOptions, timeoutSeconds: 60, memory: '512MiB' }, async (request, response) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in to use Zinoo AI chat.');
+  const question = typeof request.data?.question === 'string' ? request.data.question.trim().slice(0, 2000) : '';
+  if (!question) throw new HttpsError('invalid-argument', 'A question is required.');
+  const language = request.data?.language === 'mr' ? 'mr' : 'en';
+  const projectId = request.data?.projectId;
+  let project = null;
+  if (projectId !== undefined && projectId !== null && projectId !== '') {
+    assertId(projectId, 'project ID');
+    const projectSnapshot = await db.collection('projects').doc(projectId).get();
+    if (!projectSnapshot.exists) throw new HttpsError('not-found', 'This project is no longer available.');
+    const record = projectSnapshot.data();
+    const isAssociatedSeller = [record.ownerId, record.sellerId, record.sellerUid].includes(request.auth.uid);
+    if (record.status !== PROPERTY_STATUS.ACTIVE && !isAssociatedSeller) await assertAdmin(request.auth.uid);
+    const buyerVisibleFields = [
+      'name', 'description', 'shortDescription', 'display', 'village', 'taluka', 'district', 'area', 'locality',
+      'completeAddress', 'landmark', 'nearbyLandmark', 'developerName', 'developer', 'propertyType', 'plotType',
+      'configuration', 'startingPrice', 'priceFrom', 'maximumPrice', 'pricePerSqFt', 'additionalCharges',
+      'plotAreaMinSqFt', 'plotAreaMaxSqFt', 'minimumPlotArea', 'maximumPlotArea', 'sizeMin', 'sizeMax',
+      'remainingPlots', 'availablePlots', 'totalPlots', 'amenities', 'nearbyFacilities', 'highwayName',
+      'isHighwayTouch', 'developmentStage', 'constructionStatus', 'possessionDate', 'expectedPossessionDate',
+      'landZone', 'naStatus', 'bankLoan', 'installmentPurchaseAvailable', 'reraNumber', 'status'
+    ];
+    project = { id: projectSnapshot.id, ...Object.fromEntries(buyerVisibleFields
+      .filter((key) => Object.hasOwn(record, key))
+      .map((key) => [key, record[key]])) };
+    if (record.status === PROPERTY_STATUS.ACTIVE) {
+      const publicSlug = record.canonicalSlug || record.publicSlug;
+      if (typeof publicSlug === 'string' && publicSlug.trim()) project.canonicalSlug = publicSlug.trim();
+    }
+  }
+  const conversation = (Array.isArray(request.data?.conversation) ? request.data.conversation : []).slice(-12).map((message) => {
+    const role = message?.role === 'assistant' ? 'assistant' : message?.role === 'user' ? 'user' : null;
+    const content = typeof message?.content === 'string' ? message.content.trim().slice(0, 2000) : '';
+    if (!role || !content) throw new HttpsError('invalid-argument', 'Conversation messages must contain a valid role and content.');
+    return { role, content };
+  });
+
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const usageRef = db.collection('ai_buyer_chat_usage').doc(request.auth.uid);
+  const allowed = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(usageRef);
+    const current = snapshot.exists ? snapshot.data() : {};
+    const windowStart = Number(current.windowStart) || 0;
+    const count = windowStart > 0 && now - windowStart < windowMs ? Number(current.count) || 0 : 0;
+    if (count >= 20) return false;
+    transaction.set(usageRef, {
+      windowStart: count ? windowStart : now,
+      count: count + 1,
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+    return true;
+  });
+  if (!allowed) throw new HttpsError('resource-exhausted', 'You have reached the chat limit. Please try again in a few minutes.');
+
+  try {
+    let buyerInventory;
+    try {
+      buyerInventory = await getBuyerInventoryContext();
+    } catch (locationError) {
+      buyerInventory = { locations: [], listings: [], projectCount: null };
+      console.warn('Could not load active listings for Buyer AI.', { message: locationError?.message || String(locationError) });
+    }
+    const assistantResult = answerBuyerProjectCount(question, buyerInventory, language)
+      || await invokeBuyerAssistantTemplate(conversation, question, language, project, buyerInventory.locations, buyerInventory.listings, buyerInventory.projectCount);
+    const publicSourcesById = new Map(buyerInventory.listings.map((listing) => [listing.id, {
+      id: listing.id,
+      name: listing.name,
+      slug: listing.slug || ''
+    }]));
+    if (project?.id) {
+      const inventorySource = publicSourcesById.get(project.id);
+      publicSourcesById.set(project.id, {
+        id: project.id,
+        name: project.name || inventorySource?.name || 'Selected property',
+        slug: project.canonicalSlug || inventorySource?.slug || ''
+      });
+    }
+    const requestedSourceIds = Array.isArray(assistantResult.sourceProjectIds) ? assistantResult.sourceProjectIds : [];
+    const sourceIds = assistantResult.sourceType === 'selected_project' && project?.id
+      ? [project.id, ...requestedSourceIds]
+      : requestedSourceIds;
+    const sources = [...new Set(sourceIds)]
+      .map((id) => publicSourcesById.get(id))
+      .filter(Boolean)
+      .slice(0, 5);
+    let sourceType = assistantResult.sourceType;
+    if (sourceType === 'selected_project' && !project) sourceType = sources.length ? 'zinoo_listings' : 'general_guidance';
+    if (['general_guidance', 'listing_data_unavailable'].includes(sourceType)) sources.length = 0;
+    if (request.acceptsStreaming) {
+      for (const delta of chunkText(assistantResult.answer, 40)) await response.sendChunk({ delta });
+    }
+    return {
+      answer: assistantResult.answer,
+      sourceType,
+      sources,
+      unavailable: assistantResult.unavailable === true
+    };
+  } catch (error) {
+    console.error('Buyer Vertex AI chat failed.', {
+      uid: request.auth.uid,
+      message: error?.message || String(error),
+      code: error?.code || null,
+      stack: error?.stack || null
+    });
+    throw new HttpsError('internal', 'Zinoo AI is temporarily unavailable. Please try again.');
+  }
+});
+
 exports.chatWithProjectAssistant = onCall({ ...callableOptions, timeoutSeconds: 120, memory: '512MiB' }, async (request, response) => {
-  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
-  await assertAdmin(request.auth.uid);
+  await assertProjectAssistantAdmin(request.auth?.uid);
 
   const projectId = request.data?.projectId;
+  const leadId = request.data?.leadId;
   const question = typeof request.data?.question === 'string' ? request.data.question.trim().slice(0, 4000) : '';
-  assertId(projectId, 'project ID');
   if (!question) throw new HttpsError('invalid-argument', 'A question is required.');
   const conversation = sanitizeConversation(request.data?.conversation || []);
 
-  const projectSnapshot = await db.collection('projects').doc(projectId).get();
-  if (!projectSnapshot.exists) throw new HttpsError('not-found', 'The selected project no longer exists.');
-  const project = { id: projectSnapshot.id, ...projectSnapshot.data() };
-  const fingerprint = projectFingerprint(project);
-  const requestFingerprint = projectFingerprint({ fingerprint, conversation, question, templateId: ASSISTANT_TEMPLATE_ID });
-  const cacheRef = db.collection('ai_analysis').doc(projectId).collection('chat_responses').doc(requestFingerprint);
-  const cachedSnapshot = await cacheRef.get();
+  if (projectId !== null && projectId !== undefined && projectId !== '') assertId(projectId, 'project ID');
+  if (leadId !== null && leadId !== undefined && leadId !== '') assertId(leadId, 'lead ID');
+  if (projectId && leadId) throw new HttpsError('invalid-argument', 'Attach either a property or a lead, not both.');
+  let project = null;
+  let leadContext = null;
+  let fingerprint = null;
+  let cacheRef = null;
+  let cachedSnapshot = null;
+  const shouldSkipResponseCache = isMutableBusinessDataQuestion(question);
+  if (projectId) {
+    const projectSnapshot = await db.collection('projects').doc(projectId).get();
+    if (!projectSnapshot.exists) throw new HttpsError('not-found', 'The selected project no longer exists.');
+    project = { id: projectSnapshot.id, ...projectSnapshot.data() };
+    fingerprint = projectFingerprint(project);
+    const requestFingerprint = projectFingerprint({ fingerprint, conversation, question, templateId: ASSISTANT_TEMPLATE_ID });
+    cacheRef = db.collection('ai_analysis').doc(projectId).collection('chat_responses').doc(requestFingerprint);
+    if (!shouldSkipResponseCache) cachedSnapshot = await cacheRef.get();
+  }
+  if (leadId) {
+    const leadSnapshot = await db.collection('leads').doc(leadId).get();
+    if (!leadSnapshot.exists) throw new HttpsError('not-found', 'The selected CRM lead no longer exists.');
+    const data = leadSnapshot.data() || {};
+    const notes = Array.isArray(data.notes)
+      ? data.notes
+        .filter((note) => note && typeof note.text === 'string' && note.text.trim())
+        .map((note) => ({
+          text: note.text,
+          ...(typeof note.id === 'string' && note.id ? { id: note.id } : {}),
+          ...(note.createdAt ? { createdAt: note.createdAt } : {}),
+          ...(note.updatedAt ? { updatedAt: note.updatedAt } : {}),
+        }))
+      : [];
+    leadContext = {
+      stage: typeof data.stage === 'string' ? data.stage : null,
+      dealDetails: {
+        lostReason: typeof data.dealDetails?.lostReason === 'string' ? data.dealDetails.lostReason : null,
+      },
+      preferredLocations: Array.isArray(data.preferredLocations)
+        ? data.preferredLocations.filter((location) => typeof location === 'string' && location.trim())
+        : [],
+      preferredLocation: typeof data.preferredLocation === 'string' ? data.preferredLocation : null,
+      location: typeof data.location === 'string' ? data.location : null,
+      notes,
+    };
+  }
 
   try {
-    const answer = cachedSnapshot.exists
+    const answer = cachedSnapshot?.exists && !shouldSkipResponseCache
       ? cachedSnapshot.data().answer
-      : await invokeProjectAssistantTemplate(project, conversation, question);
+      : await invokeProjectAssistantTemplate(project, leadContext, conversation, question);
 
-    if (!cachedSnapshot.exists) {
+    if (cacheRef && !shouldSkipResponseCache && !cachedSnapshot?.exists) {
       await cacheRef.set({
         answer,
         projectFingerprint: fingerprint,
@@ -479,11 +1191,16 @@ exports.chatWithProjectAssistant = onCall({ ...callableOptions, timeoutSeconds: 
     if (request.acceptsStreaming) {
       for (const delta of chunkText(answer)) await response.sendChunk({ delta });
     }
+    const contextId = project?.id || (leadId ? `lead-${leadId}` : 'general');
+    const historyRef = db.collection('ai_assistant_chats').doc(request.auth.uid)
+      .collection('contexts').doc(contextId);
+    const nextMessages = [...conversation, { role: 'user', content: question }, { role: 'assistant', content: answer }].slice(-40);
+    await historyRef.set({ projectId: project?.id || null, leadId: leadId || null, messages: nextMessages, updatedAt: FieldValue.serverTimestamp() });
     return {
       answer,
-      projectId,
-      projectName: project.name || 'Untitled Property',
-      cached: cachedSnapshot.exists
+      projectId: project?.id || null,
+      projectName: project?.name || null,
+      cached: Boolean(cachedSnapshot?.exists)
     };
   } catch (error) {
     const upstreamResponse = error?.response?.data || error?.aiLogicResponse || null;
@@ -507,6 +1224,34 @@ exports.chatWithProjectAssistant = onCall({ ...callableOptions, timeoutSeconds: 
       upstreamResponse
     });
   }
+});
+
+exports.getAssistantHistory = onCall(callableOptions, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+  const projectId = request.data?.projectId || null;
+  const leadId = request.data?.leadId || null;
+  if (projectId !== null) assertId(projectId, 'project ID');
+  if (leadId !== null) assertId(leadId, 'lead ID');
+  if (projectId && leadId) throw new HttpsError('invalid-argument', 'Choose one assistant context.');
+  const contextId = projectId || (leadId ? `lead-${leadId}` : 'general');
+  const snapshot = await db.collection('ai_assistant_chats').doc(request.auth.uid)
+    .collection('contexts').doc(contextId).get();
+  return { messages: snapshot.exists && Array.isArray(snapshot.data().messages) ? snapshot.data().messages : [] };
+});
+
+exports.clearAssistantHistory = onCall(callableOptions, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  await assertAdmin(request.auth.uid);
+  const projectId = request.data?.projectId || null;
+  const leadId = request.data?.leadId || null;
+  if (projectId !== null) assertId(projectId, 'project ID');
+  if (leadId !== null) assertId(leadId, 'lead ID');
+  if (projectId && leadId) throw new HttpsError('invalid-argument', 'Choose one assistant context.');
+  const contextId = projectId || (leadId ? `lead-${leadId}` : 'general');
+  await db.collection('ai_assistant_chats').doc(request.auth.uid)
+    .collection('contexts').doc(contextId).delete();
+  return { cleared: true };
 });
 
 exports.manageFeaturedDeveloperLogo = onCall({ ...callableOptions, memory: '256MiB' }, async (request) => {
@@ -646,10 +1391,67 @@ exports.submitProjectChanges = onCall(callableOptions, async (request) => {
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref); if (!snap.exists) throw new HttpsError('not-found', 'This property no longer exists.');
     const current = snap.data(); if (![current.ownerId, current.sellerId, current.sellerUid].includes(request.auth.uid)) throw new HttpsError('permission-denied', 'Only the associated Seller may submit changes.');
+    const incomingDisplay = changes?.display;
+    const hasChangedAbout = (Object.hasOwn(changes || {}, 'description') && changes.description !== current.description)
+      || (Object.hasOwn(changes || {}, 'shortDescription') && changes.shortDescription !== current.shortDescription)
+      || (Object.hasOwn(changes || {}, 'display') && (
+        (incomingDisplay?.basic?.shortDescription || '') !== (current.display?.basic?.shortDescription || '')
+        || (incomingDisplay?.overview?.body || '') !== (current.display?.overview?.body || '')
+      ));
+    if (hasChangedAbout) {
+      throw new HttpsError('permission-denied', 'Only Admin users may edit the project About section.');
+    }
     tx.update(ref, { ...cleanChanges(changes), status: PROPERTY_STATUS.PENDING, changesSubmittedAt: FieldValue.serverTimestamp(), changesSubmittedBy: request.auth.uid, updatedAt: FieldValue.serverTimestamp() });
     tx.create(auditRef, audit(projectId, 'changes_submitted', request.auth.uid, current.status, PROPERTY_STATUS.PENDING));
   });
   return { projectId, status: PROPERTY_STATUS.PENDING };
+});
+
+exports.updateProjectAbout = onCall(callableOptions, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'You must be signed in.');
+  const { projectId, description, expectedDescription } = request.data || {};
+  assertId(projectId, 'property ID');
+  if (typeof description !== 'string' || description.length > 2000) {
+    throw new HttpsError('invalid-argument', 'About text must be 2,000 characters or fewer.');
+  }
+  if (typeof expectedDescription !== 'string' || expectedDescription.length > 2000) {
+    throw new HttpsError('invalid-argument', 'Refresh the project before editing its About text.');
+  }
+  const cleanDescription = description.trim();
+  const projectRef = db.collection('projects').doc(projectId);
+  const userRef = db.collection('users').doc(request.auth.uid);
+  const auditRef = db.collection('propertyAuditLogs').doc();
+  await db.runTransaction(async (tx) => {
+    const [userSnapshot, projectSnapshot] = await Promise.all([tx.get(userRef), tx.get(projectRef)]);
+    if (!userSnapshot.exists || !permissionsOf(userSnapshot.data()).admin) {
+      throw new HttpsError('permission-denied', 'Only Admin users may edit the project About section.');
+    }
+    if (!projectSnapshot.exists) throw new HttpsError('not-found', 'This property no longer exists.');
+    const project = projectSnapshot.data();
+    const previousDescription = String(project.description || project.shortDescription || project.display?.overview?.body || project.display?.basic?.shortDescription || '');
+    if (previousDescription !== expectedDescription) {
+      throw new HttpsError('failed-precondition', 'Another Admin changed this About text. Refresh the project and try again.');
+    }
+    const now = FieldValue.serverTimestamp();
+    tx.update(projectRef, {
+      description: cleanDescription,
+      shortDescription: cleanDescription,
+      'display.basic.shortDescription': cleanDescription,
+      'display.overview.body': cleanDescription,
+      aboutUpdatedAt: now,
+      aboutUpdatedBy: request.auth.uid,
+      updatedAt: now
+    });
+    tx.create(auditRef, {
+      propertyId: projectId,
+      action: 'about_updated',
+      performedBy: request.auth.uid,
+      performedAt: now,
+      previousDescription,
+      newDescription: cleanDescription
+    });
+  });
+  return { projectId, description: cleanDescription };
 });
 
 exports.reviewProject = onCall(callableOptions, async (request) => {
@@ -703,10 +1505,12 @@ exports.setProjectStatus = onCall(callableOptions, async (request) => {
     const allowedTransitions = {
       [PROPERTY_STATUS.APPROVED]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD],
       [PROPERTY_STATUS.ACTIVE]: [PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD],
-      [PROPERTY_STATUS.INACTIVE]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD]
+      [PROPERTY_STATUS.INACTIVE]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD],
+      [PROPERTY_STATUS.SOLD]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.INACTIVE]
     };
-    if (!allowedTransitions[project.status]?.includes(status)) {
-      throw new HttpsError('failed-precondition', `Cannot change property status from ${project.status} to ${status}.`);
+    const currentStatus = normalizePropertyStatus(project.status);
+    if (!allowedTransitions[currentStatus]?.includes(status)) {
+      throw new HttpsError('failed-precondition', `Cannot change property status from ${currentStatus} to ${status}.`);
     }
     const now = FieldValue.serverTimestamp();
     tx.update(projectRef, {
@@ -714,7 +1518,7 @@ exports.setProjectStatus = onCall(callableOptions, async (request) => {
       updatedAt: now,
       ...(status === PROPERTY_STATUS.ACTIVE ? { activatedAt: now, activatedBy: request.auth.uid } : {})
     });
-    tx.create(auditRef, audit(projectId, `property_${status}`, request.auth.uid, project.status, status));
+    tx.create(auditRef, audit(projectId, `property_${status}`, request.auth.uid, currentStatus, status));
   });
   return { projectId, status };
 });
@@ -841,7 +1645,7 @@ exports.submitCashbackRequest = onCall(callableOptions, async (request) => {
     };
     tx.create(cashbackRef, data);
     tx.create(auditRef, cashbackAudit(cashbackRef.id, request.auth.uid, 'buyer', 'submitted', null, data.status));
-    tx.create(db.collection('notifications').doc(), notification(sellerId, 'New cashback request', 'A new cashback request has been submitted. Please review it.', cashbackRef.id, 'cashback_submitted'));
+    tx.create(db.collection('notifications').doc(), notification(sellerId, 'New cashback request', '💰 A new cashback request has been submitted. Please review it.', cashbackRef.id, 'cashback_submitted'));
   });
   return { cashbackId: cashbackRef.id, cashbackRequestId: `CB-${cashbackRef.id.slice(0, 10).toUpperCase()}`, status: CASHBACK_STATUS.PENDING_SELLER };
 });
@@ -891,7 +1695,7 @@ exports.manageCashbackRequest = onCall(callableOptions, async (request) => {
     tx.update(cashbackRef, { ...update, status: nextStatus, updatedAt: now });
     tx.create(db.collection('cashbackAuditLogs').doc(), cashbackAudit(cashbackId, request.auth.uid, role, action, claim.status, nextStatus, { reason: reason || null }));
     tx.create(db.collection('notifications').doc(), notification(claim.createdBy, 'Cashback request update', buyerMessage, cashbackId, `cashback_${action}`));
-    if (adminNotice) tx.create(db.collection('notifications').doc(), notification('admins', 'Cashback ready for review', 'A cashback request is ready for review.', cashbackId, 'cashback_admin_review'));
+    if (adminNotice) tx.create(db.collection('notifications').doc(), notification('admins', 'Cashback ready for review', '💰 A cashback request is ready for review.', cashbackId, 'cashback_admin_review'));
   });
   return { cashbackId, action };
 });

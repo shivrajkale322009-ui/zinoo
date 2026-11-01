@@ -4,15 +4,19 @@ export function reconcileMarkers(previous, descriptors, map, createMarker) {
   for (const descriptor of descriptors) {
     let record = previous.get(descriptor.key);
     if (!record) {
-      const marker = createMarker(descriptor.options);
+      const { contentKey, ...markerOptions } = descriptor.options || {};
+      const marker = createMarker(markerOptions);
       record = { marker, descriptor };
       marker.addEventListener('gmp-click', () => record.descriptor.onClick());
     } else {
       const before = record.descriptor.options;
       const after = descriptor.options;
+      const beforeKey = record.descriptor.contentKey || before.contentKey;
+      const afterKey = descriptor.contentKey || after.contentKey;
       for (const key of Object.keys(after)) {
+        if (key === 'contentKey') continue;
         const unchanged = key === 'content'
-          ? before.content.outerHTML === after.content.outerHTML
+          ? (beforeKey && afterKey ? beforeKey === afterKey : before.content?.outerHTML === after.content?.outerHTML)
           : key === 'position'
             ? before.position.lat === after.position.lat && before.position.lng === after.position.lng
             : before[key] === after[key];

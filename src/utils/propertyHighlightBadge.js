@@ -1,4 +1,4 @@
-import { BadgeCheck, Landmark, MapPin, TrendingUp, Home } from 'lucide-react';
+import { BadgeCheck, Landmark, MapPin, TrendingUp, Home, IndianRupee } from 'lucide-react';
 
 export const HIGHLIGHT_BADGE_TYPES = Object.freeze({
   NONE: 'NONE',
@@ -6,6 +6,7 @@ export const HIGHLIGHT_BADGE_TYPES = Object.freeze({
   BANK_LOAN_AVAILABLE: 'BANK_LOAN_AVAILABLE',
   PRIME_LOCATION: 'PRIME_LOCATION',
   BEST_FOR_RESIDENTIAL: 'BEST_FOR_RESIDENTIAL',
+  BEST_FOR_RENTAL_INCOME: 'BEST_FOR_RENTAL_INCOME',
   VERIFIED_PROPERTY: 'VERIFIED_PROPERTY'
 });
 
@@ -51,6 +52,14 @@ export const HIGHLIGHT_BADGE_CONFIG = Object.freeze({
     description: 'Suitable for residential use',
     icon: Home,
     className: 'property-highlight-badge--best-for-residential'
+  },
+  [HIGHLIGHT_BADGE_TYPES.BEST_FOR_RENTAL_INCOME]: {
+    id: HIGHLIGHT_BADGE_TYPES.BEST_FOR_RENTAL_INCOME,
+    label: 'Best for Rental Income',
+    description: 'Suitable for generating rental income',
+    icon: Home,
+    className: 'property-highlight-badge--best-for-rental-income',
+    secondaryIcon: IndianRupee
   }
 });
 
@@ -60,7 +69,8 @@ export const HIGHLIGHT_BADGE_OPTIONS = Object.freeze([
   HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.BANK_LOAN_AVAILABLE],
   HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.PRIME_LOCATION],
   HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.VERIFIED_PROPERTY],
-  HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.BEST_FOR_RESIDENTIAL]
+  HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.BEST_FOR_RESIDENTIAL],
+  HIGHLIGHT_BADGE_CONFIG[HIGHLIGHT_BADGE_TYPES.BEST_FOR_RENTAL_INCOME]
 ]);
 
 export function normalizeHighlightBadge(value) {

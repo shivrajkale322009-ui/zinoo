@@ -140,7 +140,7 @@ export default function ProjectLocationPicker({
       markerRef.current = marker;
       listenersRef.current = [
         map.addListener('zoom_changed', () => {
-          const nextZoom = Math.round((map.getZoom() ?? 17) * 10) / 10;
+          const nextZoom = map.getZoom() ?? 17;
           setZoomLevel((currentZoom) => currentZoom === nextZoom ? currentZoom : nextZoom);
         }),
         map.addListener('click', (event) => {

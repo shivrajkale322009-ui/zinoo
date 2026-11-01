@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Building, CheckCircle, Mail, MapPin, Phone, ShieldCheck, ShieldX, UserRound } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Building, CheckCircle, Mail, ShieldCheck, ShieldX, UserRound } from 'lucide-react';
 import { getSellerApplicationGovernance } from '../utils/sellerGovernance.js';
 
 export default function AdminSellerReview({ application, properties = [], workingKey = '', onBack, onApprove, onReject, onOpenProperty }) {
@@ -12,7 +12,7 @@ export default function AdminSellerReview({ application, properties = [], workin
     <div className="admin-section-header"><button type="button" className="btn-secondary" onClick={onBack}><ArrowLeft size={16} /> Back to applications</button></div>
     <header className="admin-account-profile-header">
       <span className="admin-account-avatar" aria-hidden="true"><UserRound /></span>
-      <div><span className="admin-panel-kicker">Seller application</span><h1 id="seller-review-title">{application.businessName || application.userName || 'Unnamed applicant'}</h1><p>{application.contactPerson || application.userName || 'Contact not provided'} · ID {application.id}</p></div>
+      <div><span className="admin-panel-kicker">Seller application</span><h1 id="seller-review-title">{application.businessName || application.userName || 'Unnamed applicant'}</h1><p>{application.userName || application.userEmail || 'Applicant'} · ID {application.id}</p></div>
       <span className={`badge badge-status-${governance.status}`}>{governance.statusLabel}</span>
     </header>
 
@@ -25,12 +25,9 @@ export default function AdminSellerReview({ application, properties = [], workin
 
     <section className="admin-profile-section-title"><div><h2>Seller information</h2><p>Submitted information supporting this decision. Presence does not imply independent verification.</p></div></section>
     <div className="admin-mobile-review-meta admin-seller-review-facts">
-      <span><small>Business type</small><strong><Building size={14} /> {application.businessType || 'Not provided'}</strong></span>
-      <span><small>Contact</small><strong><Phone size={14} /> {application.contactPhone || application.userPhone || 'Not provided'}</strong></span>
+      <span><small>Business name</small><strong><Building size={14} /> {application.businessName || 'Not provided'}</strong></span>
       <span><small>Email</small><strong><Mail size={14} /> {application.contactEmail || application.userEmail || 'Not provided'}</strong></span>
-      <span><small>Address</small><strong><MapPin size={14} /> {application.businessAddress || 'Not provided'}</strong></span>
     </div>
-    <section className="admin-seller-description"><h2>Business description</h2><p>{application.description || 'No description provided.'}</p></section>
 
     <section className="admin-profile-section-title"><div><h2>Associated properties</h2><p>Properties linked through ownerId, sellerId, or sellerUid. Seller approval does not publish them.</p></div><span>{governance.associatedProperties.length}</span></section>
     {propertyEntries.length > 0 && <div className="admin-mobile-seller-facts">{propertyEntries.map(([status, count]) => <div key={status}><span>{status}</span><strong>{count}</strong></div>)}</div>}

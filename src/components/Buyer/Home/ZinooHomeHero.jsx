@@ -13,7 +13,7 @@ export default function ZinooHomeHero() {
         </p>
       </div>
       <div className="zinoo-home-hero-visual" aria-hidden="true">
-        <img src="/zinoo-home-hero.webp" alt="" decoding="async" fetchPriority="high" />
+        <img src="/zinoo-home-hero.webp" alt="" decoding="async" fetchpriority="high" />
         <div className="zinoo-home-hero-light" />
       </div>
     </section>

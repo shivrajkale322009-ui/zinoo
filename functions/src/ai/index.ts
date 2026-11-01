@@ -8,7 +8,6 @@
 import { getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
-import { runZinooBusinessAnalyst } from './agent';
 
 export interface AskBusinessAIInput {
   message: string;
@@ -59,6 +58,10 @@ export const askBusinessAI = onCall<AskBusinessAIInput, Promise<AskBusinessAIOut
     }
 
     try {
+      // Genkit and the Vertex AI plugin are comparatively heavy to initialize.
+      // Load them only when this callable is invoked so Firebase can discover
+      // the Functions backend within its startup timeout.
+      const { runZinooBusinessAnalyst } = await import('./agent');
       return await runZinooBusinessAnalyst(message);
     } catch (error) {
       logger.error('Zinoo Business Analyst request failed.', {

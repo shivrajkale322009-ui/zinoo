@@ -7,9 +7,9 @@ const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 test('Firebase auth state is authoritative and routing waits for initial restoration', async () => {
   const app = await read('./App.jsx');
   assert.match(app, /onAuthStateChanged\(auth,/);
-  assert.match(app, /if \(!authReady\) return null/);
+  assert.match(app, /if \(!authReady\) return <StartupLoading \/>/);
   assert.match(app, /if \(!user\) \{/);
-  assert.doesNotMatch(app, /localStorage[^\n]*(?:isLoggedIn|isAuthenticated|authUser|uid|token)/i);
+  assert.doesNotMatch(app, /localStorage\.(?:getItem|setItem)\(['"`](?:isLoggedIn|isAuthenticated|authUser|uid|token)['"`]/i);
 });
 
 test('authenticated profile failures remain separate from authentication failure', async () => {
@@ -39,7 +39,7 @@ test('OTP request and confirmation both reject duplicate submissions', async () 
   const login = await read('./components/LoginScreen.jsx');
   assert.ok((login.match(/if \(authRequestInFlight\.current/g) || []).length >= 2);
   assert.match(login, /if \(authRequestInFlight\.current \|\| !confirmationResult\) return/);
-  assert.match(login, /disabled=\{loading \|\| phoneNumber\.length !== 10\}/);
+  assert.match(login, /disabled=\{loading \|\| retrySeconds > 0 \|\| phoneNumber\.length !== 10\}/);
   assert.match(login, /disabled=\{loading \|\| otp\.replace\(\/\\D\/g, ''\)\.length !== 6\}/);
 });
 

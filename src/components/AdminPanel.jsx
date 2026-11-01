@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building,
+  Building2,
   ClipboardList,
   Home,
   IndianRupee,
@@ -22,7 +23,6 @@ import {
   Edit,
   Eye,
   MapPin,
-  Map,
   Plus,
   Trash,
   ArrowLeft,
@@ -50,8 +50,18 @@ import {
   Bot,
   Copy,
   MessageCircle,
-  Phone
+  Phone,
+  HardHat,
+  Landmark,
+  Paintbrush,
+  FileCheck2,
+  Truck,
+  SunMedium,
+  SlidersHorizontal,
+  Target
 } from 'lucide-react';
+import LeadNameEditor from './CRM/LeadNameEditor';
+import LeadCallAnalytics from './CRM/LeadCallAnalytics';
 import {
   collection,
   doc,
@@ -63,6 +73,7 @@ import {
 import { httpsCallable } from 'firebase/functions';
 import EditProfileModal from './EditProfileModal';
 import ProfileDropdown from './ProfileDropdown';
+import NotificationCenter from './NotificationCenter';
 import UserAvatar from './UserAvatar';
 import { auth, db, functions } from '../firebaseConfig';
 import { logoutUser } from '../services/authSessionService';
@@ -81,30 +92,47 @@ import AmenityCatalogManager from './AmenityCatalogManager';
 import useMediaQuery from '../utils/useMediaQuery';
 import CashbackWorkspace from './CashbackWorkspace';
 import FeedBannerManager from './FeedBannerManager';
+import PushNotificationManager from './PushNotificationManager';
+import AdminDocumentsManager from './AdminDocumentsManager';
 import FeaturedDeveloperManager from './FeaturedDeveloperManager';
 import SearchBar from './ui/SearchBar';
 import { withPropertyDisplayModel, withPropertyStartingPrice } from '../utils/propertyDisplayModel';
 import DeletePropertyModal from './DeletePropertyModal';
 import PropertyRejectionModal from './PropertyRejectionModal';
 import AdminSellerReview from './AdminSellerReview';
-import { deleteProperty } from '../services/propertyService';
+import { deleteProperty, updateProjectAbout } from '../services/propertyService';
 import { AccountDeletionService } from '../services/accountDeletionService';
 import AdminAIAssistant from './AdminAIAssistant';
+import AdminOfficesManager from './AdminOfficesManager';
+import FlatListingsManager from './FlatListingsManager';
 import WhatsAppLeadManager from './WhatsAppLeadManager';
 import WhatsAppInbox from './WhatsAppInbox';
 import LeadManagementWorkspace from './CRM/LeadManagementWorkspace';
+import WeeklyOutcomesWorkspace from './WeeklyOutcomesWorkspace';
+import TimeTrackingDashboard from './TimeTrackingDashboard';
 import { isToday } from '../utils/crmLeadModel';
+import DealManagementWorkspace from './DealDesk/DealManagementWorkspace';
+import DealDetailWorkspace from './DealDesk/DealDetailWorkspace';
 import { getPropertyGovernance } from '../utils/propertyGovernance';
+import { getPropertyHealthScore } from '../utils/propertyHealthScore';
+import { normalizeAmenityNames } from '../utils/projectAmenities.js';
 import { getSellerApplicationGovernance, isActionableSellerApplication } from '../utils/sellerGovernance.js';
 
 const getName = (account) => account?.displayName || account?.name || account?.businessName || account?.userName || account?.email || 'Unknown';
 const getBuyerName = (account) => account?.displayName || account?.name || account?.userName || 'Unknown buyer';
+const phoneDigits = (value) => String(value || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
 const getInitials = (account) => getBuyerName(account).split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || 'B';
 const getDateValue = (value) => {
   if (!value) return 0;
   const date = value?.toDate?.() || (Number.isFinite(value?.seconds) ? new Date(value.seconds * 1000) : new Date(value));
   const time = date?.getTime?.();
   return Number.isFinite(time) ? time : 0;
+};
+const resolveAdminTab = (pathname, initialTab) => {
+  if (pathname?.startsWith('/admin/flats')) return 'flats';
+  if (pathname?.startsWith('/admin/offices')) return 'offices';
+  if (pathname?.startsWith('/admin/leads')) return 'crm_leads';
+  return initialTab === 'seller_selection' ? 'sellers' : initialTab;
 };
 const formatAdminDate = (value) => {
   const time = getDateValue(value);
@@ -118,6 +146,44 @@ const formatAdminDateTime = (value) => {
     })
     : 'date unavailable';
 };
+
+const upcomingReferralServices = [
+  { title: 'Construction contractors', category: 'Construction', icon: HardHat, description: 'Connect plot and home buyers with verified contractors for new builds, extensions, and renovations.', referral: 'Introduce customers to contractors and agree a referral fee per qualified enquiry or signed project.' },
+  { title: 'Home loans', category: 'Finance', icon: Landmark, description: 'Refer eligible buyers to banks and housing finance companies for home loan consultations.', referral: 'Partner with lenders or authorized loan agents and confirm their referral payout and compliance requirements.' },
+  { title: 'Architects & interior designers', category: 'Home services', icon: Paintbrush, description: 'Help homeowners find design, planning, and interior fit-out professionals.', referral: 'Earn through a disclosed introduction fee or a commission on a completed project.' },
+  { title: 'Property legal & documentation', category: 'Professional services', icon: FileCheck2, description: 'Connect customers with property lawyers and documentation specialists for due diligence and registration support.', referral: 'Agree a fixed fee per completed referral with the service provider.' },
+  { title: 'Packers, movers & relocation', category: 'Moving', icon: Truck, description: 'Offer moving support to buyers and tenants shifting into Chakan and nearby areas.', referral: 'Use a trackable referral code and earn per completed booking.' },
+  { title: 'Rooftop solar & home upgrades', category: 'Home services', icon: SunMedium, description: 'Refer homeowners to solar, waterproofing, and other home-upgrade providers.', referral: 'Set a lead or installation-based payout directly with each provider.' }
+];
+
+function UpcomingServicesWorkspace() {
+  return (
+    <section className="upcoming-services-workspace" aria-label="Upcoming referral services">
+      <div className="upcoming-services-intro">
+        <div className="upcoming-services-brand">
+          <span className="upcoming-services-brand-icon"><Sparkles size={21} /></span>
+          <div>
+            <span className="upcoming-services-eyebrow"><MapPin size={14} /> CHAKAN · LOCAL SERVICE IDEAS</span>
+            <h2>More support for every property journey</h2>
+            <p>Explore services Zinoo could connect buyers with after they find a property, while creating local referral opportunities.</p>
+          </div>
+        </div>
+        <span className="upcoming-services-status"><CircleDollarSign size={16} /> Upcoming on Zinoo</span>
+      </div>
+      <div className="upcoming-services-grid">
+        {upcomingReferralServices.map(({ title, category, icon: Icon, description, referral }) => (
+          <article className="upcoming-service-card" key={title}>
+            <div className="upcoming-service-card-top"><span className="upcoming-service-icon"><Icon size={20} /></span><span className="upcoming-service-category">{category}</span></div>
+            <h3>{title}</h3>
+            <p>{description}</p>
+            <div className="upcoming-service-referral"><strong>Referral opportunity</strong><span>{referral}</span></div>
+          </article>
+        ))}
+      </div>
+      <p className="upcoming-services-note">Referral rates and provider availability need to be agreed with each local partner before promoting a service.</p>
+    </section>
+  );
+}
 
 const getProjectOwnerName = (project, sellers) => {
   const owner = sellers.find((item) => item.id === project.ownerId);
@@ -150,6 +216,7 @@ function AnimatedMetric({ value }) {
 
 function AdminPanel({
   projects,
+  notifications = [],
   leads = [],
   cashbacks = [],
   updateProject,
@@ -168,23 +235,34 @@ function AdminPanel({
   onBackToAdmin,
   selectedSeller,
   canDeleteProperties = false,
-  initialTab = 'home'
+  initialTab = 'home',
+  onPageMetaChange = () => {}
 }) {
   const isAndroidLayout = useMediaQuery('(max-width: 768px)');
-  const [activeTab, setActiveTab] = useState(() => {
-    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin/leads')) {
-      return 'crm_leads';
-    }
-    return initialTab;
-  });
+  const [activeTab, setActiveTab] = useState(() => resolveAdminTab(
+    typeof window !== 'undefined' ? window.location.pathname : '',
+    initialTab
+  ));
   const crmFollowUpsTodayCount = useMemo(() => {
     return (leads || []).filter((lead) => lead.nextFollowUpAt && isToday(lead.nextFollowUpAt)).length;
   }, [leads]);
   const [selectedWhatsAppCampaignId, setSelectedWhatsAppCampaignId] = useState('');
   const [whatsAppView, setWhatsAppView] = useState('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [expandedAdminGroups, setExpandedAdminGroups] = useState({
+    'Lead Management': true,
+    Upcoming: false,
+    'Content Management': false,
+    Operations: false,
+    Accounts: false,
+    Settings: false
+  });
+  const collapsibleAdminGroups = ['Lead Management', 'Upcoming', 'Content Management', 'Operations', 'Accounts', 'Settings'];
+  const isAdminGroupOpen = (label) => Boolean(expandedAdminGroups[label]);
+  const toggleAdminGroup = (label) => setExpandedAdminGroups((current) => ({ ...current, [label]: !current[label] }));
   const [sellerRequests, setSellerRequests] = useState([]);
   const [buyers, setBuyers] = useState([]);
+  const [buyerNameSyncMessage, setBuyerNameSyncMessage] = useState('');
   const [sellers, setSellers] = useState([]);
   const [editorSellers, setEditorSellers] = useState([]);
   const [statusMessage, setStatusMessage] = useState('');
@@ -227,6 +305,7 @@ function AdminPanel({
   const [amenityOptions, setAmenityOptions] = useState([]);
   const [propertySectionQuery, setPropertySectionQuery] = useState('');
   const [aiProjectContext, setAiProjectContext] = useState(null);
+  const [aiLeadContext, setAiLeadContext] = useState(null);
 
   // Pending media files (held in memory until Save Changes succeeds)
   const [pendingCoverFile, setPendingCoverFile] = useState(null);
@@ -256,7 +335,13 @@ function AdminPanel({
   const itemsPerPage = 10;
 
   useEffect(() => {
-    setActiveTab(initialTab === 'seller_selection' ? 'sellers' : initialTab);
+    setActiveTab(resolveAdminTab(window.location.pathname, initialTab));
+  }, [initialTab]);
+
+  useEffect(() => {
+    const syncAdminRoute = () => setActiveTab(resolveAdminTab(window.location.pathname, initialTab));
+    window.addEventListener('popstate', syncAdminRoute);
+    return () => window.removeEventListener('popstate', syncAdminRoute);
   }, [initialTab]);
 
   useEffect(() => {
@@ -297,6 +382,33 @@ function AdminPanel({
     );
     return () => unsubscribe();
   }, [onListenerDebug]);
+
+  useEffect(() => {
+    if (!buyers.length || !leads.length) return undefined;
+    let active = true;
+    const leadNameByPhone = new Map();
+    leads.forEach((lead) => {
+      const phone = phoneDigits(lead.phone || lead.mobile || lead.whatsapp);
+      const name = String(lead.name || '').trim();
+      if (phone && name && !/^unnamed(?: lead)?$/i.test(name)) leadNameByPhone.set(phone, name);
+    });
+    const matches = buyers.map((buyer) => {
+      const phone = phoneDigits(buyer.phoneNumber || buyer.phone || buyer.mobile);
+      const leadName = leadNameByPhone.get(phone);
+      return { buyer, leadName };
+    }).filter(({ buyer, leadName }) => leadName && leadName !== String(buyer.displayName || buyer.name || buyer.userName || '').trim());
+    if (!matches.length) return undefined;
+    Promise.all(matches.map(({ buyer, leadName }) => updateDoc(doc(db, 'users', buyer.id), {
+      displayName: leadName,
+      name: leadName,
+      ...(buyer.userName !== undefined ? { userName: leadName } : {})
+    }))).then(() => {
+      if (active) setBuyerNameSyncMessage(`${matches.length} matching buyer name${matches.length === 1 ? '' : 's'} synced from Leads CRM.`);
+    }).catch((error) => {
+      console.error('[Zinoo Admin] Could not sync matching buyer names from Leads CRM:', error);
+    });
+    return () => { active = false; };
+  }, [buyers, leads]);
 
   useEffect(() => {
     const path = 'users';
@@ -378,6 +490,15 @@ function AdminPanel({
     return { total, active, draft, withErrors, missingLocation, recentlyAdded, sellerMissing, validatedProjects };
   }, [projects, sellers]);
 
+  const propertyHealthSummary = useMemo(() => {
+    const activeProperties = propertiesMetrics.validatedProjects.filter((property) => getProjectStatus(property) === PROPERTY_STATUS.ACTIVE);
+    const scored = activeProperties.map((property) => getPropertyHealthScore(property).score);
+    return {
+      average: scored.length ? Math.round(scored.reduce((total, score) => total + score, 0) / scored.length) : null,
+      count: scored.length
+    };
+  }, [propertiesMetrics.validatedProjects]);
+
   const uniqueCities = useMemo(() => {
     const list = new Set();
     projects.forEach(p => { if (p.city) list.add(p.city); });
@@ -447,6 +568,9 @@ function AdminPanel({
     });
 
     // Sorting
+    const healthScores = sortField === 'healthScore'
+      ? new Map(result.map((property) => [property.id, getPropertyHealthScore(property).score]))
+      : null;
     result.sort((a, b) => {
       let valA = a[sortField] || '';
       let valB = b[sortField] || '';
@@ -458,9 +582,14 @@ function AdminPanel({
         valA = getDateValue(a[sortField]);
         valB = getDateValue(b[sortField]);
       }
+      if (sortField === 'healthScore') {
+        valA = healthScores.get(a.id) || 0;
+        valB = healthScores.get(b.id) || 0;
+      }
       if (typeof valA === 'string') {
         return sortDirection === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
       }
+      if (valA === valB) return 0;
       return sortDirection === 'asc' ? (valA > valB ? 1 : -1) : (valA < valB ? 1 : -1);
     });
 
@@ -548,6 +677,23 @@ function AdminPanel({
     }
   };
 
+  const handleSaveProjectAbout = async (projectId, description, expectedDescription) => {
+    const result = await updateProjectAbout(projectId, description, expectedDescription);
+    setViewingProperty((current) => current?.id === projectId
+      ? {
+          ...current,
+          description: result.description,
+          shortDescription: result.description,
+          display: {
+            ...(current.display || {}),
+            basic: { ...(current.display?.basic || {}), shortDescription: result.description },
+            overview: { ...(current.display?.overview || {}), body: result.description }
+          }
+        }
+      : current);
+    setStatusMessage('Project About updated successfully.');
+  };
+
   const handleDeleteProperty = async (confirmation) => {
     if (!propertyPendingDeletion || deletingProperty) return;
     setDeletingProperty(true);
@@ -577,6 +723,17 @@ function AdminPanel({
       setErrorMessage("Failed to delete buyer account.");
     } finally {
       setWorkingKey('');
+    }
+  };
+
+  const handleUpdateBuyerName = async (buyerId, updates) => {
+    try {
+      await updateDoc(doc(db, 'users', buyerId), { displayName: updates.name, name: updates.name, updatedAt: new Date().toISOString() });
+      setStatusMessage('Buyer name updated successfully.');
+      return true;
+    } catch (error) {
+      setErrorMessage(error?.message || 'Could not update buyer name.');
+      return false;
     }
   };
 
@@ -755,7 +912,8 @@ function AdminPanel({
     const allowedTransitions = {
       [PROPERTY_STATUS.APPROVED]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD],
       [PROPERTY_STATUS.ACTIVE]: [PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD],
-      [PROPERTY_STATUS.INACTIVE]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD]
+      [PROPERTY_STATUS.INACTIVE]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD],
+      [PROPERTY_STATUS.SOLD]: [PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.INACTIVE]
     };
     if (!projectId || !allowedTransitions[currentStatus]?.includes(status)) {
       setErrorMessage(currentStatus === status
@@ -869,6 +1027,7 @@ function AdminPanel({
     setPropertiesSearchQuery('');
     setEditingProperty(property);
     setAiProjectContext(property.id);
+    setAiLeadContext(null);
     setIsDirty(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -938,17 +1097,36 @@ function AdminPanel({
     {
       label: 'Overview',
       items: [
-        { key: 'home', label: 'Dashboard', icon: LayoutDashboard, count: null },
-        { key: 'ai_assistant', label: 'AI Assistant', icon: Bot, count: null }
+        { key: 'home', label: 'Dashboard', icon: LayoutDashboard, count: null }
+      ]
+    },
+    {
+      label: 'Lead Management',
+      items: [
+        { key: 'crm_leads', label: 'Lead CRM', icon: UserCheck, count: crmFollowUpsTodayCount > 0 ? crmFollowUpsTodayCount : null },
+        { key: 'whatsapp', label: 'WhatsApp Leads', icon: MessageCircle, count: null },
+        { key: 'whatsapp_inbox', label: 'WhatsApp Inbox', icon: MessageCircle, count: null }
+      ]
+    },
+    {
+      label: 'DealDesk',
+      items: [
+        { key: 'dealdesk_overview', label: 'Overview', icon: LayoutDashboard, count: null },
+        { key: 'dealdesk_deals', label: 'Deals', icon: Building2, count: null },
+        { key: 'dealdesk_agreements', label: 'Brokerage Agreements', icon: FileText, count: null }
       ]
     },
     {
       label: 'Operations',
       items: [
         { key: 'properties', label: 'Properties', icon: Building, count: propertiesMetrics.withErrors > 0 ? propertiesMetrics.withErrors : null },
+        ...(permissions?.admin ? [{ key: 'offices', label: 'Offices', icon: Building2, count: null }] : []),
+        ...(permissions?.admin ? [{ key: 'flats', label: 'Flats', icon: Building2, count: null }] : []),
         { key: 'listings', label: 'Property Reviews', icon: Building, count: pendingProjects.length },
         { key: 'requests', label: 'Seller Requests', icon: ClipboardList, count: pendingSellerRequests },
-        { key: 'cashbacks', label: 'Cashback Management', icon: IndianRupee, count: cashbacks.filter(item => item.status === 'Pending Admin Review').length }
+        { key: 'cashbacks', label: 'Cashback Management', icon: IndianRupee, count: cashbacks.filter(item => item.status === 'Pending Admin Review').length },
+        { key: 'weekly_outcomes', label: 'Weekly Outcomes', icon: Target, count: null },
+        { key: 'time_tracking', label: 'Time Tracking', icon: Activity, count: null }
       ]
     },
     {
@@ -962,23 +1140,24 @@ function AdminPanel({
       label: 'Content Management',
       items: [
         { key: 'feed', label: 'Feed', icon: Images, count: null },
-        { key: 'developers', label: 'Featured Developers', icon: Building, count: null },
-        { key: 'whatsapp', label: 'WhatsApp Leads', icon: MessageCircle, count: null },
-        { key: 'whatsapp_inbox', label: 'WhatsApp Inbox', icon: MessageCircle, count: null }
+        { key: 'documents', label: 'Documents', icon: FileText, count: null },
+        { key: 'push_notifications', label: 'Push Notifications', icon: Bell, count: null },
+        { key: 'developers', label: 'Featured Developers', icon: Building, count: null }
       ]
     },
     {
-      label: 'Lead Management',
-      items: [
-        { key: 'crm_leads', label: 'Lead CRM', icon: UserCheck, count: crmFollowUpsTodayCount > 0 ? crmFollowUpsTodayCount : null }
-      ]
-    },
-    {
-      label: 'Account',
+      label: 'Settings',
       items: [
         { key: 'profile', label: 'Profile', icon: User, count: null },
         { key: 'settings', label: 'Settings', icon: Settings, count: null },
         { key: 'logout', label: 'Logout', icon: LogOut, count: null, tone: 'danger' }
+      ]
+    },
+    {
+      label: 'Upcoming',
+      items: [
+        { key: 'upcoming', label: 'Upcoming', icon: Clock3, count: null },
+        { key: 'ai_assistant', label: 'AI Assistant', icon: Bot, count: null }
       ]
     }
   ];
@@ -1007,10 +1186,16 @@ function AdminPanel({
       return;
     }
 
-    if (key === 'crm_leads') {
-      if (!window.location.pathname.startsWith('/admin/leads')) {
-        window.history.pushState({}, '', '/admin/leads');
-      }
+    if (key === 'crm_leads' && !window.location.pathname.startsWith('/admin/leads')) {
+      window.history.pushState({}, '', '/admin/leads');
+    } else if (key === 'flats' && !window.location.pathname.startsWith('/admin/flats')) {
+      window.history.pushState({}, '', '/admin/flats');
+    } else if (key === 'offices' && !window.location.pathname.startsWith('/admin/offices')) {
+      window.history.pushState({}, '', '/admin/offices');
+    } else if (key !== 'offices' && window.location.pathname.startsWith('/admin/offices')) {
+      window.history.pushState({}, '', '/admin');
+    } else if (key !== 'flats' && window.location.pathname.startsWith('/admin/flats')) {
+      window.history.pushState({}, '', '/admin');
     }
 
     setActiveTab(key);
@@ -1033,6 +1218,18 @@ function AdminPanel({
     properties: {
       title: 'Properties',
       description: 'Find, review, and maintain every property listing.'
+    },
+    offices: {
+      title: 'Offices',
+      description: 'Choose and save office locations on the map.'
+    },
+    flats: {
+      title: 'Flats',
+      description: 'Review resale and new-project purchase listings.'
+    },
+    upcoming: {
+      title: 'Upcoming',
+      description: 'Explore local service partnerships and referral income opportunities around Chakan.'
     },
     buyers: {
       title: 'Buyer Accounts',
@@ -1062,6 +1259,14 @@ function AdminPanel({
       title: 'Feed',
       description: 'Manage the promotional banners shown on Buyer Home.'
     },
+    documents: {
+      title: 'Documents',
+      description: 'Save and organize shared admin documents in folders.'
+    },
+    push_notifications: {
+      title: 'Push Notifications',
+      description: 'Send an Android push notification to Zinoo app users.'
+    },
     developers: {
       title: 'Featured Developers',
       description: 'Curate the trusted developers shown on Buyer Home.'
@@ -1078,6 +1283,14 @@ function AdminPanel({
       title: 'Lead Management / CRM',
       description: 'Central workspace to qualify buyers, schedule site visits, track follow-ups, and close deals.'
     },
+    weekly_outcomes: {
+      title: 'Weekly Outcomes',
+      description: 'Define, track, and review business outcomes across any week.'
+    },
+    time_tracking: {
+      title: 'User Time Tracking',
+      description: 'Monitor user engagement, screen time, and app usage analytics.'
+    },
     profile: {
       title: 'Profile',
       description: 'Manage your administrator account details.'
@@ -1085,10 +1298,26 @@ function AdminPanel({
     settings: {
       title: 'Settings',
       description: 'Configure shared catalogs and workspace preferences.'
+    },
+    dealdesk_overview: {
+      title: 'DealDesk Overview',
+      description: 'Executive dashboard for deal performance and commission tracking.'
+    },
+    dealdesk_deals: {
+      title: 'Deal Management',
+      description: 'Track property deals, commissions, and payment status.'
+    },
+    dealdesk_agreements: {
+      title: 'Brokerage Agreements',
+      description: 'Manage brokerage agreements with developers and commission terms.'
     }
   };
 
   const currentMeta = viewMeta[activeTab] || viewMeta.home;
+  useEffect(() => {
+    const title = editingProperty?.name || viewingProperty?.name || (activeTab === 'whatsapp' && whatsAppView === 'total-leads' ? 'WhatsApp Leads · Total leads' : currentMeta.title);
+    onPageMetaChange({ title, description: currentMeta.description });
+  }, [activeTab, currentMeta.description, currentMeta.title, editingProperty?.name, viewingProperty?.name, onPageMetaChange, whatsAppView]);
   const selectAdminDestination = (key) => {
     handleSidebarAction(key);
     setMobileDrawerOpen(false);
@@ -1104,12 +1333,9 @@ function AdminPanel({
           <div className="admin-mobile-context-title" title={editingProperty?.name || viewingProperty?.name || currentMeta.title}>
             {editingProperty?.name || viewingProperty?.name || currentMeta.title}
           </div>
-          {activeTab === 'home' && (
-            <button type="button" className="m3-icon-button admin-mobile-notification" onClick={() => setActiveTab('requests')} aria-label="Open pending notifications">
-              <Bell size={20} />
-              {(pendingSellerRequests + pendingProjects.length) > 0 && <b>{pendingSellerRequests + pendingProjects.length}</b>}
-            </button>
-          )}
+          <div className="admin-mobile-notification">
+            <NotificationCenter notifications={notifications} userId={user?.uid} isAdmin />
+          </div>
           <ProfileDropdown
             user={user}
             onThemeToggle={onThemeToggle}
@@ -1133,9 +1359,9 @@ function AdminPanel({
             </div>
             <nav>
               {sidebarGroups.map((group) => (
-                <div key={group.label} className="admin-mobile-drawer-group">
-                  <span>{group.label}</span>
-                  {group.items.map((item) => {
+                <div key={group.label} className={`admin-mobile-drawer-group admin-nav-group-${group.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z-]/g, '')}`}>
+                  {collapsibleAdminGroups.includes(group.label) ? <button type="button" className="admin-mobile-drawer-group-toggle" aria-expanded={isAdminGroupOpen(group.label)} onClick={() => toggleAdminGroup(group.label)}>{group.label}<ChevronDown size={16} className={isAdminGroupOpen(group.label) ? 'expanded' : ''} /></button> : <span>{group.label}</span>}
+                  {(!collapsibleAdminGroups.includes(group.label) || isAdminGroupOpen(group.label)) && group.items.map((item) => {
                     const Icon = item.icon;
                     return (
                       <button key={item.key} type="button" className={`${activeTab === item.key ? 'active' : ''}${item.tone === 'danger' ? ' danger' : ''}`} onClick={() => selectAdminDestination(item.key)}>
@@ -1153,9 +1379,9 @@ function AdminPanel({
       {!isAndroidLayout && <aside className="admin-sidebar">
         <nav className="admin-sidebar-nav" aria-label="Admin navigation">
           {sidebarGroups.map((group) => (
-            <div key={group.label} className="admin-sidebar-group">
-              <div className="admin-sidebar-group-label">{group.label}</div>
-              <div className="admin-sidebar-group-items">
+            <div key={group.label} className={`admin-sidebar-group admin-nav-group-${group.label.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z-]/g, '')}`}>
+              {collapsibleAdminGroups.includes(group.label) ? <button type="button" className="admin-sidebar-group-label admin-sidebar-group-toggle" aria-expanded={isAdminGroupOpen(group.label)} onClick={() => toggleAdminGroup(group.label)}><span>{group.label}</span><ChevronDown size={15} className={isAdminGroupOpen(group.label) ? 'expanded' : ''} /></button> : <div className="admin-sidebar-group-label">{group.label}</div>}
+              {(!collapsibleAdminGroups.includes(group.label) || isAdminGroupOpen(group.label)) && <div className="admin-sidebar-group-items">
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.key;
@@ -1177,70 +1403,41 @@ function AdminPanel({
                     </button>
                   );
                 })}
-              </div>
+              </div>}
             </div>
           ))}
         </nav>
       </aside>}
 
-      <section className={`admin-content ${editingProperty ? 'admin-content-property-editor' : ''}`}>
-        {activeTab !== 'home' && !(isAndroidLayout && activeTab === 'crm_leads') && <div className={`admin-content-header admin-content-header-compact ${editingProperty ? 'admin-content-header-editor' : ''}`}>
-          <div>
-            <h1>{activeTab === 'whatsapp' && whatsAppView === 'total-leads' ? 'WhatsApp Leads > Total leads' : currentMeta.title}</h1>
-            <p>{activeTab === 'whatsapp' && whatsAppView === 'total-leads' ? 'All WhatsApp leads' : currentMeta.description}</p>
-          </div>
-        </div>}
-
+      <section className={`admin-content ${activeTab === 'ai_assistant' ? 'admin-content-ai-assistant' : ''} ${editingProperty ? 'admin-content-property-editor' : ''}`}>
         {statusMessage && <div className="app-success" role="status">{statusMessage}</div>}
         {errorMessage && <div className="app-error" role="alert">{errorMessage}</div>}
 
         {activeTab === 'cashbacks' && <CashbackWorkspace role="admin" cashbacks={cashbacks} />}
+        {activeTab === 'upcoming' && <UpcomingServicesWorkspace />}
         {activeTab === 'feed' && <FeedBannerManager user={user} onSuccess={setStatusMessage} onError={setErrorMessage} />}
+        {activeTab === 'documents' && <AdminDocumentsManager user={user} onSuccess={setStatusMessage} onError={setErrorMessage} />}
+        {activeTab === 'push_notifications' && <PushNotificationManager projects={projects} />}
         {activeTab === 'developers' && <FeaturedDeveloperManager onSuccess={setStatusMessage} onError={setErrorMessage} />}
         {activeTab === 'whatsapp' && <WhatsAppLeadManager leads={leads} onSuccess={setStatusMessage} onError={setErrorMessage} onViewChange={setWhatsAppView} onOpenCampaign={(id) => { setSelectedWhatsAppCampaignId(id); setActiveTab('whatsapp_inbox'); }} />}
         {activeTab === 'whatsapp_inbox' && <WhatsAppInbox initialCampaignId={selectedWhatsAppCampaignId} onSuccess={setStatusMessage} onError={setErrorMessage} />}
         {activeTab === 'crm_leads' && <LeadManagementWorkspace leads={leads} projects={projects} user={user} onSuccess={setStatusMessage} onError={setErrorMessage} />}
-        {activeTab === 'ai_assistant' && <AdminAIAssistant projects={projects} contextProjectId={aiProjectContext} onContextChange={setAiProjectContext} />}
+        {activeTab === 'weekly_outcomes' && <WeeklyOutcomesWorkspace user={user} onSuccess={setStatusMessage} onError={setErrorMessage} />}
+        {activeTab === 'time_tracking' && <TimeTrackingDashboard user={user} />}
+        {activeTab === 'ai_assistant' && <AdminAIAssistant
+          projects={projects}
+          leads={leads}
+          contextProjectId={aiProjectContext}
+          contextLeadId={aiLeadContext}
+          onContextChange={(projectId) => { setAiProjectContext(projectId); setAiLeadContext(null); }}
+          onLeadContextChange={(leadId) => { setAiLeadContext(leadId); if (leadId) setAiProjectContext(null); }}
+        />}
+        {activeTab === 'offices' && <AdminOfficesManager user={user} canManage={permissions?.admin === true} />}
+        {activeTab === 'flats' && <FlatListingsManager mode="admin" user={user} isAdmin={permissions?.admin === true} ownerId="" />}
+        {activeTab === 'dealdesk_deals' && <DealManagementWorkspace user={user} onSuccess={setStatusMessage} onError={setErrorMessage} />}
 
         {activeTab === 'home' && (
           <div className="admin-panel-stack admin-executive-dashboard">
-            <header className="admin-executive-header">
-              <div>
-                <span><Sun size={14} /> Operations overview</span>
-                <h1>Dashboard</h1>
-                <p>{pendingSellerRequests + pendingProjects.length > 0 ? `${pendingSellerRequests + pendingProjects.length} item${pendingSellerRequests + pendingProjects.length === 1 ? '' : 's'} need review.` : 'No seller or property approvals are waiting.'}</p>
-              </div>
-            </header>
-
-            <section className="admin-operation-card admin-approval-center">
-              <div className="admin-operation-heading">
-                <div><span>Approval Center</span><h2>Seller Requests</h2></div>
-                <b>{pendingSellerRequests} Pending</b>
-              </div>
-              {dashboardRequestsPreview.length === 0 ? (
-                <div className="admin-approval-healthy">
-                  <span><CheckCircle /> Everything is up to date.</span>
-                  <p>There are no seller verification requests waiting.</p>
-                </div>
-              ) : (
-                <div className="admin-approval-list">
-                  {dashboardRequestsPreview.map((request) => (
-                    <div key={request.id}>
-                      <span className="admin-approval-avatar">{getName(request).charAt(0).toUpperCase()}</span>
-                      <div><strong>{getName(request)}</strong><small>Pending verification</small></div>
-                      <button type="button" onClick={() => setActiveTab('requests')}>Review <ChevronRight /></button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <button type="button" className="admin-open-queue" onClick={() => setActiveTab('requests')}>
-                Open Approval Queue <ArrowRight />
-              </button>
-              <button type="button" className="admin-property-review-link" onClick={() => setActiveTab('listings')}>
-                {dashboardListingPreview.length} propert{dashboardListingPreview.length === 1 ? 'y' : 'ies'} awaiting review <ChevronRight />
-              </button>
-            </section>
-
             <section className="admin-executive-metrics" aria-label="Operational summary">
               <article className="admin-executive-metric featured blue">
                 <div className="admin-metric-icon"><Store /></div>
@@ -1262,6 +1459,11 @@ function AdminPanel({
                 <div><span>Needs Review</span><strong><AnimatedMetric value={pendingSellerRequests + pendingProjects.length} /></strong></div>
                 <small>Sellers and properties</small>
               </article>
+              <article className="admin-executive-metric indigo">
+                <div className="admin-metric-icon"><TrendingUp /></div>
+                <div><span>Average Active Property Health</span><strong>{propertyHealthSummary.average === null ? '—' : <><AnimatedMetric value={propertyHealthSummary.average} />/100</>}</strong></div>
+                <small>{propertyHealthSummary.count} active {propertyHealthSummary.count === 1 ? 'property' : 'properties'} scored</small>
+              </article>
             </section>
 
             <section className="admin-operation-card admin-activity-card">
@@ -1274,6 +1476,7 @@ function AdminPanel({
               </div>
             </section>
 
+            <LeadCallAnalytics leads={leads} />
             <section className="admin-quick-actions" aria-label="Quick actions">
               <h2>Quick Actions</h2>
               <div>
@@ -1294,6 +1497,7 @@ function AdminPanel({
             onOpenEditor={openMasterPropertyEditor}
             onApprove={handleApproveProject}
             onReject={requestPropertyRejection}
+            onSaveAbout={handleSaveProjectAbout}
             workingKey={workingKey}
           />
         )}
@@ -1308,6 +1512,7 @@ function AdminPanel({
                 onOpenEditor={openMasterPropertyEditor}
                 onApprove={handleApproveProject}
                 onReject={requestPropertyRejection}
+                onSaveAbout={handleSaveProjectAbout}
                 workingKey={workingKey}
               />
             )}
@@ -1469,16 +1674,20 @@ function AdminPanel({
                   <div className="admin-property-list-summary">
                     <strong>{filteredProperties.length} {filteredProperties.length === 1 ? 'Property' : 'Properties'} Found</strong>
                     <label className="admin-property-sort">
+                      <SlidersHorizontal size={15} className="property-sort-filter-icon" aria-hidden="true" />
                       <span>Sort:</span>
-                      <select value={sortField} onChange={(event) => {
-                        const nextField = event.target.value;
+                      <select value={sortField === 'healthScore' ? `healthScore_${sortDirection}` : sortField} onChange={(event) => {
+                        const selectedValue = event.target.value;
+                        const nextField = selectedValue.startsWith('healthScore_') ? 'healthScore' : selectedValue;
                         setSortField(nextField);
-                        setSortDirection(nextField === 'name' ? 'asc' : 'desc');
+                        setSortDirection(selectedValue === 'healthScore_asc' || nextField === 'name' ? 'asc' : 'desc');
                         setCurrentPage(1);
                       }} aria-label="Sort properties">
                         <option value="createdAt">Recently Added</option>
                         <option value="updatedAt">Recently Updated</option>
                         <option value="name">Name A–Z</option>
+                        <option value="healthScore_desc">Health Score: High to Low</option>
+                        <option value="healthScore_asc">Health Score: Low to High</option>
                       </select>
                       <ChevronDown size={16} aria-hidden="true" />
                     </label>
@@ -1507,13 +1716,16 @@ function AdminPanel({
                     <>
                       <div className="admin-property-cards">
                         {paginatedProperties.map((property) => {
-                          const mainImg = property.thumbnail || property.heroImage || property.coverImage || 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=240&q=80';
+                          const mainImg = property.thumbnail || property.heroImage || property.coverImage || '/property-hero-landscape.png';
                           const addedAt = property.createdAt || property.updatedAt;
                           const status = getProjectStatus(property);
                           const statusLabel = status === PROPERTY_STATUS.PENDING ? 'Pending Review' : status.replace(/_/g, ' ');
                           const propertySeller = sellers.find((seller) => seller.id === (property.sellerId || property.sellerUid || property.ownerId));
+                          const propertyDeveloper = property.developerName || property.developer || propertySeller?.businessName || propertySeller?.displayName || propertySeller?.name || 'Not provided';
+                          const propertyAmenities = normalizeAmenityNames(property.amenities);
                           const propertyPhone = property.contactNumber || property.siteVisitContactNumber || property.siteVisitContact || property.whatsappNumber || propertySeller?.phoneNumber || propertySeller?.phone;
                           const propertyDocuments = normalizeProjectDocuments(property);
+                          const propertyHealth = getPropertyHealthScore(property);
                           const documentNames = propertyDocuments.map((document) => document.displayName || document.originalFileName || document.fileName || getProjectDocumentLabel(document.type));
                           const documentSummary = documentNames.length > 2 ? `${documentNames.slice(0, 2).join(', ')} +${documentNames.length - 2} more` : documentNames.join(', ');
                           const highlightOffer = property.highlightBadge || property.display?.highlightBadge;
@@ -1525,9 +1737,9 @@ function AdminPanel({
                                   <strong>{property.name || 'Untitled Project'}{property.display?.verified?.showNameBadge && <ShieldCheck className="property-name-verified-badge" aria-label="Verified property" />}</strong>
                                   <span className="admin-property-card-id">ID: {property.projectId || property.id || 'N/A'}</span>
                                   <span className="admin-property-card-location"><MapPin size={14} aria-hidden="true" /> {[property.village, property.area, property.city].filter(Boolean).join(', ') || 'Location unavailable'}</span>
-                                  <span className="admin-property-card-seller">Seller: {propertySeller?.businessName || propertySeller?.displayName || propertySeller?.name || property.developerName || 'Unassigned'}</span>
                                   <span className="admin-property-card-badges">
                                     <span className={`admin-property-pill status-${status}`}>{statusLabel}</span>
+                                    <span className={`admin-property-pill property-health-pill health-${propertyHealth.band}`} title={propertyHealth.issues.join(' ')} aria-label={`Property health score ${propertyHealth.score} out of 100`}>Health {propertyHealth.score}/100</span>
                                     {property.locationStatus === 'verified' && <span className="admin-property-pill is-success">Verified</span>}
                                     {property.hasErrors
                                       ? <span className="admin-property-pill is-error">{property.errors?.length || 1} {property.errors?.length === 1 ? 'Error' : 'Errors'}</span>
@@ -1535,6 +1747,10 @@ function AdminPanel({
                                     {!property.sellerAssociationValid && <span className="admin-property-pill is-error">Seller Missing</span>}
                                   </span>
                                   <span className="admin-property-card-date"><Clock3 size={14} aria-hidden="true" /> Added on {formatAdminDate(addedAt)}</span>
+                                </span>
+                                <span className="admin-property-card-center">
+                                  <span className="admin-property-card-center-row"><small>Developer</small><strong title={propertyDeveloper}>{propertyDeveloper}</strong></span>
+                                  <span className="admin-property-card-center-row"><small>Amenities</small><span className="admin-property-amenities" title={propertyAmenities.join(', ') || 'No amenities listed'}>{propertyAmenities.length ? <>{propertyAmenities.slice(0, 3).map((amenity) => <span className="admin-property-amenity-chip" key={amenity}>{amenity}</span>)}{propertyAmenities.length > 3 && <span className="admin-property-amenity-chip admin-property-amenity-more">+{propertyAmenities.length - 3}</span>}</> : <strong className="admin-property-no-amenities">No amenities listed</strong>}</span></span>
                                 </span>
                                 <span className="admin-property-card-extra">
                                   <span className="admin-property-card-extra-row">
@@ -1600,10 +1816,10 @@ function AdminPanel({
                                             {workingKey === `approve-project-${property.id}` ? <><LoaderCircle className="button-spinner" size={15} /> Approving…</> : <><CheckCircle size={15} /> Approve</>}
                                           </button>
                                         )}
-                                        {[PROPERTY_STATUS.APPROVED, PROPERTY_STATUS.INACTIVE].includes(status) && (
+                                        {[PROPERTY_STATUS.APPROVED, PROPERTY_STATUS.INACTIVE, PROPERTY_STATUS.SOLD].includes(status) && (
                                           <button type="button" role="menuitem" disabled={workingKey === `active-project-${property.id}`} onClick={async () => { await handleListingStatus(property, PROPERTY_STATUS.ACTIVE); setPropertyActionsMenu(null); }}>{workingKey === `active-project-${property.id}` ? <><LoaderCircle className="button-spinner" size={15} /> Activating…</> : <><Activity size={15} /> Activate</>}</button>
                                         )}
-                                        {status === PROPERTY_STATUS.ACTIVE && (
+                                        {[PROPERTY_STATUS.ACTIVE, PROPERTY_STATUS.SOLD].includes(status) && (
                                           <button type="button" role="menuitem" onClick={() => { setPropertyActionsMenu(null); handleListingStatus(property, PROPERTY_STATUS.INACTIVE); }}><Clock3 size={15} /> Deactivate</button>
                                         )}
                                         <button type="button" role="menuitem" onClick={() => {
@@ -1697,7 +1913,7 @@ function AdminPanel({
                   <div className="admin-related-properties-grid">
                     {interestedProperties.length ? interestedProperties.map((property) => (
                       <article key={property.id} className="admin-related-property-card">
-                        <img src={property.thumbnailUrl || property.thumbnail || property.heroImage || property.coverImage || 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=600&q=80'} alt="" />
+                        <img src={property.thumbnailUrl || property.thumbnail || property.heroImage || property.coverImage || '/property-hero-landscape.png'} alt="" />
                         <div><span className={`badge badge-status-${String(property.status || 'draft').toLowerCase()}`}>{property.status || 'Draft'}</span><h4>{property.name || 'Untitled Property'}</h4><p>{[property.locality, property.city].filter(Boolean).join(', ') || 'Location not provided'}</p><strong>₹{property.startingPrice || property.priceFrom || 'N/A'}</strong><button type="button" className="btn-primary" onClick={() => openPropertyDetails(property, 'buyers')}>View Details</button></div>
                       </article>
                     )) : <div className="admin-empty-state-card"><Building size={30} /><h4>No interested properties</h4><p>This buyer has no property enquiries yet.</p></div>}
@@ -1705,6 +1921,7 @@ function AdminPanel({
                 </div>
               );
             })() : <>
+              {buyerNameSyncMessage && <p className="admin-success-message" role="status">{buyerNameSyncMessage}</p>}
               <div className="admin-properties-toolbar admin-buyer-toolbar">
                 <SearchBar value={buyerSearchQuery} onChange={(event) => setBuyerSearchQuery(event.target.value)} placeholder="Search buyer, phone, email or ID" />
                 <label className="admin-buyer-sort">
@@ -1719,14 +1936,15 @@ function AdminPanel({
             {isAndroidLayout ? (
               <div className="admin-mobile-buyer-list" role="list" aria-label="Buyer accounts">
                 {visibleBuyers.length === 0 ? <div className="admin-mobile-buyer-empty"><strong>No buyers found</strong><span>Try another search.</span></div> : visibleBuyers.map((buyer) => (
-                  <button key={buyer.id} type="button" className="admin-mobile-buyer-row" role="listitem" onClick={() => setSelectedBuyerProfile(buyer)} aria-label={`Open ${getBuyerName(buyer)} details`}>
+                  <div key={buyer.id} className="admin-mobile-buyer-row-wrap">
                     <span className="admin-mobile-buyer-avatar" aria-hidden="true">{getInitials(buyer)}</span>
                     <div className="admin-mobile-buyer-copy">
-                      <strong>{getBuyerName(buyer)}</strong>
+                      <LeadNameEditor lead={{ ...buyer, id: buyer.id, name: buyer.displayName || buyer.name || buyer.userName }} onUpdateLead={handleUpdateBuyerName} currentUser={user} entityLabel="buyer" recordActivity={false} />
                       <span>{buyer.phoneNumber || buyer.phone || 'N/A'} · {buyer.firstSignedInAt ? `First signed in ${formatAdminDateTime(buyer.firstSignedInAt)}` : 'No sign-in recorded'}</span>
                     </div>
-                    <ChevronRight size={17} className="admin-mobile-buyer-chevron" aria-hidden="true" />
-                  </button>
+                    <button type="button" className="admin-mobile-buyer-open" onClick={() => setSelectedBuyerProfile(buyer)} aria-label={`Open ${getBuyerName(buyer)} details`}><ChevronRight size={17} aria-hidden="true" /></button>
+                    <button type="button" className="admin-mobile-buyer-delete" disabled={workingKey === `delete-buyer-${buyer.id}`} onClick={() => handleDeleteBuyer(buyer.id)} aria-label={`Delete ${getBuyerName(buyer)}`} title="Delete buyer"><Trash2 size={16} /></button>
+                  </div>
                 ))}
               </div>
             ) : <div className="table-container">
@@ -1748,11 +1966,11 @@ function AdminPanel({
                   ) : (
                     visibleBuyers.map((buyer) => (
                       <tr key={buyer.id}>
-                        <td><strong>{getBuyerName(buyer)}</strong></td>
+                        <td><LeadNameEditor lead={{ ...buyer, id: buyer.id, name: buyer.displayName || buyer.name || buyer.userName }} onUpdateLead={handleUpdateBuyerName} currentUser={user} entityLabel="buyer" recordActivity={false} /></td>
                         <td>{buyer.phoneNumber || buyer.phone || 'N/A'}</td>
                         <td>{buyer.firstSignedInAt ? formatAdminDateTime(buyer.firstSignedInAt) : 'Not recorded yet'}</td>
                         <td>{buyer.lastSignedInAt ? formatAdminDateTime(buyer.lastSignedInAt) : 'Not recorded yet'}</td>
-                        <td><button type="button" className="btn-secondary seller-inline-button" onClick={() => setSelectedBuyerProfile(buyer)}><Eye size={14} /> View Profile</button></td>
+                        <td><div className="admin-buyer-row-actions"><button type="button" className="btn-secondary seller-inline-button" onClick={() => setSelectedBuyerProfile(buyer)}><Eye size={14} /> View Profile</button><button type="button" className="btn-secondary seller-inline-button danger" disabled={workingKey === `delete-buyer-${buyer.id}`} onClick={() => handleDeleteBuyer(buyer.id)}><Trash2 size={14} /> {workingKey === `delete-buyer-${buyer.id}` ? 'Deleting…' : 'Delete'}</button></div></td>
                       </tr>
                     ))
                   )}
@@ -1783,7 +2001,7 @@ function AdminPanel({
                   <div className="admin-related-properties-grid">
                     {sellerProperties.length ? sellerProperties.map((property) => (
                       <article key={property.id} className="admin-related-property-card">
-                        <img src={property.thumbnailUrl || property.thumbnail || property.heroImage || property.coverImage || 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=600&q=80'} alt="" />
+                        <img src={property.thumbnailUrl || property.thumbnail || property.heroImage || property.coverImage || '/property-hero-landscape.png'} alt="" />
                         <div><span className={`badge badge-status-${String(property.status || 'draft').toLowerCase()}`}>{property.status || 'Draft'}</span><h4>{property.name || 'Untitled Property'}</h4><p>{[property.locality, property.city].filter(Boolean).join(', ') || 'Location not provided'}</p><strong>₹{property.startingPrice || property.priceFrom || 'N/A'}</strong><button type="button" className="btn-primary" onClick={() => openPropertyDetails(property, 'sellers')}>View Details</button></div>
                       </article>
                     )) : <div className="admin-empty-state-card"><Building size={30} /><h4>No properties</h4><p>This seller does not have any associated properties.</p></div>}
@@ -1873,7 +2091,6 @@ function AdminPanel({
                   <article key={request.id} className="admin-mobile-review-card" role="listitem">
                     <header><div><h3>{getName(request)}</h3><p>{request.businessName || 'Business name not provided'}</p></div><span className="badge badge-warning">Pending</span></header>
                     <div className="admin-mobile-review-meta">
-                      <span><small>Phone</small><strong>{request.contactPhone || request.userPhone || 'N/A'}</strong></span>
                       <span><small>Email</small><strong>{request.userEmail || request.contactEmail || 'No email'}</strong></span>
                     </div>
                     <div className="admin-mobile-review-actions">
@@ -1888,7 +2105,7 @@ function AdminPanel({
                   <tr>
                     <th>Applicant</th>
                     <th>Business</th>
-                    <th>Contact</th>
+                    <th>Email</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -1903,10 +2120,9 @@ function AdminPanel({
                       <tr key={request.id}>
                         <td>
                           <strong>{getName(request)}</strong>
-                          <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>{request.userEmail || request.contactEmail || 'No email'}</div>
                         </td>
                         <td>{request.businessName || 'N/A'}</td>
-                        <td>{request.contactPhone || request.userPhone || 'N/A'}</td>
+                        <td>{request.contactEmail || request.userEmail || 'No email'}</td>
                         <td><span className="badge badge-warning">Pending</span></td>
                         <td>
                           <button type="button" className="btn-primary seller-inline-button" onClick={() => setSelectedSellerRequest(request)}><Eye size={14} /> Review seller</button>

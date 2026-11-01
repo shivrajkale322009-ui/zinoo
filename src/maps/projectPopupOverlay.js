@@ -1,8 +1,10 @@
 import { formatIndianCurrency, formatPlotArea } from '../utils/formatIndian.js';
 import { getProjectPublicPath, getProjectPublicUrl } from '../utils/projectPublicUrl.js';
 import { getProjectShareData } from '../utils/projectShare.js';
+import { canOpenNativeShareSheet, copyLinkToClipboard } from '../utils/shareActions.js';
+import { getFlatListingRoutePath } from '../utils/flatListings.js';
 
-const fallbackImage = 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=800&q=80';
+const fallbackImage = '/property-hero-landscape.png';
 const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
 
 const textValue = (value, fallback = '') => {
@@ -84,8 +86,12 @@ const createVerifiedBadge = () => {
 };
 
 const safeProjectPath = (project) => {
-  const path = getProjectPublicPath(project);
-  return /^\/projects\/[a-z0-9-]+$/.test(path) ? path : '';
+  const path = project.isFlatListing
+    ? getFlatListingRoutePath({ id: project.flatListingId })
+    : getProjectPublicPath(project);
+  return project.isFlatListing
+    ? (/^\/flats\/[^/]+$/.test(path) ? path : '')
+    : (/^\/projects\/[a-z0-9-]+$/.test(path) ? path : '');
 };
 
 const projectDirectionsUrl = (project) => {
@@ -99,9 +105,13 @@ const projectDirectionsUrl = (project) => {
 };
 
 export function createProjectPopupElement(project = {}, { onViewDetails, onClose } = {}) {
-  const projectName = textValue(project.name, 'Untitled project');
-  const location = [project.village, project.taluka].map((value) => textValue(value)).filter(Boolean).join(', ');
-  const area = textValue(formatPlotArea(project.minimumPlotArea ?? project.minimumArea ?? project.sizeMin));
+  const isFlatListing = project.isFlatListing === true;
+  const projectName = textValue(project.name, isFlatListing ? 'Flat for sale' : 'Untitled project');
+  const location = (isFlatListing ? [project.locality, project.city] : [project.village, project.taluka])
+    .map((value) => textValue(value)).filter(Boolean).join(', ');
+  const area = isFlatListing
+    ? textValue(project.flatDetails)
+    : textValue(formatPlotArea(project.minimumPlotArea ?? project.minimumArea ?? project.sizeMin));
   const projectPath = safeProjectPath(project);
   const directions = projectDirectionsUrl(project);
   const imageUrl = normalizePopupUrl(project.thumbnail || project.heroImage, { allowRelative: true }) || fallbackImage;
@@ -120,7 +130,7 @@ export function createProjectPopupElement(project = {}, { onViewDetails, onClose
   image.alt = '';
   image.decoding = 'async';
   image.addEventListener('error', () => {
-    if (image.src !== fallbackImage) image.src = fallbackImage;
+    if (!image.src.endsWith(fallbackImage)) image.src = fallbackImage;
   }, { once: true });
 
   const content = createElement('div', 'zinoo-map-project-popup-content');
@@ -146,7 +156,7 @@ export function createProjectPopupElement(project = {}, { onViewDetails, onClose
   if (area) content.appendChild(createElement('small', 'zinoo-map-project-area', area));
 
   const actions = createElement('div', 'zinoo-map-popup-actions');
-  const details = createElement(projectPath ? 'a' : 'button', 'zinoo-map-popup-details', 'View Details');
+  const details = createElement(projectPath ? 'a' : 'button', 'zinoo-map-popup-details', isFlatListing ? 'View Flat' : 'View Details');
   if (projectPath) details.href = projectPath;
   else details.type = 'button';
   details.addEventListener('click', (event) => {
@@ -170,16 +180,27 @@ export function createProjectPopupElement(project = {}, { onViewDetails, onClose
 
   const shareButton = createElement('button', 'zinoo-map-popup-share zinoo-map-popup-icon-action');
   shareButton.type = 'button';
-  shareButton.setAttribute('aria-label', 'Share project');
-  shareButton.title = 'Share project';
+  shareButton.setAttribute('aria-label', isFlatListing ? 'Share flat listing' : 'Share project');
+  shareButton.title = isFlatListing ? 'Share flat listing' : 'Share project';
   shareButton.appendChild(createIcon('share'));
   shareButton.addEventListener('click', async () => {
-    const canonicalUrl = normalizePopupUrl(getProjectPublicUrl(project));
+    const canonicalUrl = isFlatListing && project.flatListingId
+      ? `${globalThis.location?.origin || 'https://zinoo.in'}${getFlatListingRoutePath({ id: project.flatListingId })}`
+      : normalizePopupUrl(getProjectPublicUrl(project));
     if (!canonicalUrl) return;
-    const shareData = getProjectShareData(project, canonicalUrl);
+    const shareData = isFlatListing ? {
+      title: project.name || 'Flat for sale',
+      text: [
+        `🏠 ${project.name || 'Flat for sale'}`,
+        `💰 Price: ${formatIndianCurrency(project.startingPrice ?? project.priceFrom)}`,
+        project.flatDetails ? `📐 ${project.flatDetails}` : '',
+        location ? `📍 ${location}` : '',
+        `View this flat listing on Zinoo\n👉 ${canonicalUrl}`
+      ].filter(Boolean).join('\n')
+    } : getProjectShareData(project, canonicalUrl);
     try {
-      if (navigator.share) await navigator.share(shareData);
-      else await navigator.clipboard?.writeText(shareData.text);
+      if (canOpenNativeShareSheet()) await navigator.share({ ...shareData, url: canonicalUrl });
+      else await copyLinkToClipboard(canonicalUrl);
     } catch {}
   });
   actions.appendChild(shareButton);

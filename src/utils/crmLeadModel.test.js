@@ -88,7 +88,7 @@ test('creates valid activity records with author and timestamps', () => {
 test('defines all standard CRM stages and temperature tiers', () => {
   const stageKeys = LEAD_STAGES.map((s) => s.key);
   assert.ok(stageKeys.includes('New'));
-  assert.ok(stageKeys.includes('Contacted'));
+  assert.ok(!stageKeys.includes('Contacted'));
   assert.ok(!stageKeys.includes('Requirement Collected'));
   assert.ok(stageKeys.includes('Projects Suggested'));
   assert.ok(stageKeys.includes('Visit Scheduled'));

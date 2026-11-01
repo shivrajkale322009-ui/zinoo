@@ -1,6 +1,6 @@
 import {
   Compass,
-  Calculator,
+  Bot,
   Heart,
   Home,
   MapPin,
@@ -10,9 +10,11 @@ import {
 export const DEFAULT_FILTERS = {
   budgetMin: 400000,
   budgetMax: 5000000,
+  transactionType: 'buy',
   landZones: [],
   zones: [],
   naStatuses: [],
+  bestFor: [],
   bankLoan: false,
   installmentMax: 0,
   verified: false,
@@ -23,7 +25,7 @@ export const SIDEBAR_ITEMS = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'map', label: 'Map', icon: Compass },
   { id: 'saved', label: 'Saved', icon: Heart },
-  { id: 'loan', label: 'Loan', icon: Calculator },
+  { id: 'ai', label: 'Zinoo AI', icon: Bot },
   { id: 'nearby', label: 'Nearby', icon: MapPin, disabled: true },
   { id: 'settings', label: 'Settings', icon: Settings, disabled: true }
 ];

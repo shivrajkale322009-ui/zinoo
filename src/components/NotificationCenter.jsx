@@ -42,13 +42,16 @@ export default function NotificationCenter({ notifications = [], userId, isAdmin
     <button type="button" className={`notification-trigger${open ? ' active' : ''}`} onClick={() => { setError(''); setOpen(value => !value); }} aria-label="Notifications" aria-haspopup="dialog" aria-expanded={open}>
       <Bell size={19}/>{unread > 0 && <span>{unread > 9 ? '9+' : unread}</span>}
     </button>
-    {open && <div className="notification-popover" role="dialog" aria-label="Notifications">
+    {open && <>
+      <button type="button" className="notification-backdrop" aria-label="Close notifications" onClick={() => setOpen(false)} />
+      <div className="notification-popover" role="dialog" aria-label="Notifications">
       <header><strong>Notifications</strong><button type="button" onClick={() => setOpen(false)}><X size={17}/></button></header>
       {error && <p className="notification-error" role="alert">{error}</p>}
       {!visible.length ? <p className="notification-empty">You’re all caught up.</p> : visible.map(item => { const isRead = item.read || locallyRead.has(item.id); return <button type="button" key={item.id} className={isRead ? 'read' : ''} onClick={() => read(item)} aria-label={`${isRead ? 'Read' : 'Mark as read'}: ${item.title}`}>
         <span className="notification-icon">{isRead ? <Check size={14}/> : <Bell size={14}/>}</span>
         <span><strong>{item.title}</strong><small>{item.message}</small></span>
       </button>; })}
-    </div>}
+      </div>
+    </>}
   </div>;
 }

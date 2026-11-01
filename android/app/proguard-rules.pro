@@ -6,28 +6,21 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Preserve Capacitor core classes, reflection bridge, and plugin annotations
--keep class com.getcapacitor.** { *; }
+# Preserve annotation metadata used by Capacitor and native bridges.
 -keepattributes *Annotation*
--keepclassmembers class * {
-    @com.getcapacitor.annotation.CapacitorPlugin <fields>;
-    @com.getcapacitor.annotation.CapacitorPlugin <methods>;
-    @com.getcapacitor.PluginMethod <methods>;
-    @android.webkit.JavascriptInterface <methods>;
-}
 
-# Preserve custom native app plugin classes, messaging services, activities, and helpers
+# Capacitor discovers plugin permission declarations and bridge callbacks at runtime.
+# Keep their annotation-backed metadata intact in optimized release builds.
+-keep class com.getcapacitor.** { *; }
 -keep class com.druvio.app.notifications.** { *; }
 -keep class com.druvio.app.search.** { *; }
 -keep class ee.forgr.capacitor_updater.** { *; }
 -keep class io.capawesome.capacitorjs.plugins.appupdate.** { *; }
 
-# Firebase Messaging Service & Notifications
--keep class com.google.firebase.messaging.** { *; }
+# Keep JavaScript bridge entry points while allowing unrelated class members to shrink.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
-# Suppress warnings for optional Facebook SDK classes (transitive dependency, not used)
--dontwarn com.facebook.CallbackManager$Factory
--dontwarn com.facebook.CallbackManager
--dontwarn com.facebook.FacebookCallback
--dontwarn com.facebook.login.LoginManager
--dontwarn com.facebook.login.widget.LoginButton
+# Capacitor plugins use the Capacitor library's consumer rules. Android components
+# declared in the manifest are retained by the optimized Android default rules.

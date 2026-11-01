@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { httpsCallable } from 'firebase/functions';
 import { ArrowRight, BadgeCheck, Building2, CheckCircle2, Clock3, Hammer } from 'lucide-react';
-import { functions } from '../../../firebaseConfig';
+import { auth, functions } from '../../../firebaseConfig';
 import { readStartupCache, scheduleIdleWork, writeStartupCache } from '../../../utils/startupCache';
 
 export default function TopDevelopersSection({ onViewDeveloper }) {
@@ -9,15 +10,23 @@ export default function TopDevelopersSection({ onViewDeveloper }) {
 
   useEffect(() => {
     let active = true;
-    const cancelIdle = scheduleIdleWork(() => {
-      httpsCallable(functions, 'listFeaturedDevelopers')().then((result) => {
-        if (!active) return;
-        const nextDevelopers = result.data.developers || [];
-        setDevelopers(nextDevelopers);
-        writeStartupCache('featured-developers', nextDevelopers);
-      }).catch((error) => console.error('[Zinoo Developers] Load failed.', error));
-    }, 1800);
-    return () => { active = false; cancelIdle(); };
+    let cancelIdle = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      cancelIdle?.();
+      cancelIdle = null;
+      if (!user) return;
+      cancelIdle = scheduleIdleWork(() => {
+        httpsCallable(functions, 'listFeaturedDevelopers')().then((result) => {
+          if (!active || auth.currentUser?.uid !== user.uid) return;
+          const nextDevelopers = result.data.developers || [];
+          setDevelopers(nextDevelopers);
+          writeStartupCache('featured-developers', nextDevelopers);
+        }).catch((error) => {
+          if (active && auth.currentUser?.uid === user.uid) console.error('[Zinoo Developers] Load failed.', error);
+        });
+      }, 1800);
+    });
+    return () => { active = false; unsubscribeAuth(); cancelIdle?.(); };
   }, []);
 
   if (!developers.length) return null;

@@ -21,8 +21,8 @@ test('popup implementation does not render project data through innerHTML', asyn
   assert.match(source, /textContent/);
 });
 
-test('verified projects show a check badge before the popup property name', async () => {
+test('popup verification badge requires an explicit display setting', async () => {
   const source = await readFile(new URL('./projectPopupOverlay.js', import.meta.url), 'utf8');
   assert.match(source, /const createVerifiedBadge = \(\) =>/);
-  assert.match(source, /if \(project\.verified !== false\) heading\.appendChild\(createVerifiedBadge\(\)\)/);
+  assert.match(source, /if \(project\.showVerifiedNameBadge === true\) heading\.appendChild\(createVerifiedBadge\(\)\)/);
 });

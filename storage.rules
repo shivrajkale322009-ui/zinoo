@@ -8,6 +8,21 @@ service firebase.storage {
         && firestore.get(/databases/default/documents/publicProjects/$(projectId)).data.publicVisibility == true
         && firestore.get(/databases/default/documents/publicProjects/$(projectId)).data.status == 'active';
     }
+    function publicFlatListing(listingId) {
+      return firestore.get(/databases/(default)/documents/flat_listing_visibility/$(listingId)).data.public == true;
+    }
+    function flatListingOwner(listingId) {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/flat_listing_visibility/$(listingId)).data.ownerId == request.auth.uid;
+    }
+    function flatSeller() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/flat_listing_storage_access/$(request.auth.uid)).data.seller == true;
+    }
+    function flatListingAdmin() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/flat_listing_storage_access/$(request.auth.uid)).data.admin == true;
+    }
     function admin() {
       return request.auth != null
         && (
@@ -47,11 +62,43 @@ service firebase.storage {
       allow delete: if request.auth != null && (request.auth.uid == uploaderId || admin());
     }
 
+    // Flat photos are private until an active purchase listing references them.
+    // Admin uploads may be stored under the admin UID while naming the approved
+    // seller who will own the Firestore listing in listingOwnerId metadata.
+    match /flat-listings/{uploaderId}/{listingId}/{allPaths=**} {
+      allow read: if (request.auth != null && request.auth.uid == uploaderId)
+        || flatListingOwner(listingId)
+        || flatListingAdmin()
+        || publicFlatListing(listingId);
+      allow create: if request.auth != null
+        && request.auth.uid == uploaderId
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/jpeg|image/png|image/webp')
+        && (flatListingAdmin()
+          || (flatSeller()
+            && request.resource.metadata.listingOwnerId is string
+            && request.resource.metadata.listingOwnerId == request.auth.uid));
+      allow update: if false;
+      allow delete: if (request.auth != null && request.auth.uid == uploaderId)
+        || flatListingAdmin()
+        || flatListingOwner(listingId);
+    }
+
     match /feed-banners/{fileName} {
       allow read: if request.auth != null;
       // Feed assets are written only by manageFeedBannerAsset after it verifies
       // the caller against the named `default` Firestore database.
       allow write: if false;
+    }
+
+    match /admin-documents/{adminId}/{allPaths=**} {
+      allow read: if admin();
+      allow create: if admin()
+        && request.resource.size <= 50 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/zip|application/octet-stream|text/plain|text/csv|image/jpeg|image/png|image/webp');
+      allow update: if false;
+      allow delete: if admin();
     }
 
     match /developer-profile-logos/{userId}/{fileName} {

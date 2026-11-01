@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { BadgeCheck, Camera, Check, FileCheck2, Gift, Leaf, MapPin, MessageCircle, Phone } from 'lucide-react';
+import { BadgeCheck, Camera, Check, ChevronLeft, ChevronRight, FileCheck2, Gift, Heart, Leaf, MapPin, MessageCircle, Phone, Sparkles } from 'lucide-react';
 
-const FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=900&q=82';
+const FALLBACK_IMAGE = '/property-hero-landscape.png';
 
 const formatPrice = (value) => {
   if (typeof value === 'string') return value;
@@ -27,6 +27,8 @@ export default function PropertyPreviewCard({
   variant,
   propertyId,
   image,
+  images = [],
+  propertyType = 'Property',
   projectName,
   location,
   startingPrice,
@@ -42,11 +44,24 @@ export default function PropertyPreviewCard({
   projectHref,
   onCall,
   onWhatsApp,
-  onClick
+  isFavorite = false,
+  onFavouriteToggle,
+  onClick,
+  createdAt
 }) {
   const isHomeFeatured = variant === 'home-featured';
+  const isSavedFeatured = variant === 'saved-featured';
+  const imageSources = [...new Set([image, ...(Array.isArray(images) ? images.map((item) => typeof item === 'string' ? item : item?.url) : [])].filter((source) => typeof source === 'string' && source.trim()))];
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const activeImage = imageSources[activeImageIndex] || image || FALLBACK_IMAGE;
   const linkFeaturedContent = isHomeFeatured && Boolean(projectHref);
   const [imageLoaded, setImageLoaded] = useState(false);
+
+  const isNewListing = createdAt && (() => {
+    const createdDate = createdAt.toDate ? createdAt.toDate() : new Date(createdAt);
+    const daysSinceCreation = (Date.now() - createdDate.getTime()) / (1000 * 60 * 60 * 24);
+    return daysSinceCreation <= 7;
+  })();
   const callHref = callNumber ? `tel:${String(callNumber).replace(/[^\d+]/g, '')}` : undefined;
   const whatsappDigits = String(whatsappNumber || callNumber || '').replace(/[^\d]/g, '');
   const whatsappHref = whatsappDigits
@@ -66,17 +81,31 @@ export default function PropertyPreviewCard({
     <div className={`property-preview-media ${imageLoaded ? 'is-loaded' : ''}`}>
       <div className="property-preview-skeleton" aria-hidden="true" />
       <img
-        src={image || FALLBACK_IMAGE}
+        key={activeImage}
+        src={activeImage}
         alt={projectName}
         loading="lazy"
         decoding="async"
         fetchpriority="low"
         onLoad={() => setImageLoaded(true)}
         onError={(event) => {
-          if (event.currentTarget.src !== FALLBACK_IMAGE) event.currentTarget.src = FALLBACK_IMAGE;
+          if (!event.currentTarget.src.endsWith(FALLBACK_IMAGE)) event.currentTarget.src = FALLBACK_IMAGE;
         }}
       />
+      {isSavedFeatured && <span className="property-preview-property-type">{propertyType}</span>}
+      {isSavedFeatured && <button type="button" className={`property-preview-favorite${isFavorite ? ' is-favorite' : ''}`} aria-label={isFavorite ? 'Remove from saved properties' : 'Save property'} title={isFavorite ? 'Remove from saved properties' : 'Save property'} onClick={(event) => { event.stopPropagation(); onFavouriteToggle?.(propertyId); }}><Heart fill={isFavorite ? 'currentColor' : 'none'} /></button>}
+      {isSavedFeatured && imageSources.length > 1 && <>
+        <button type="button" className="property-preview-gallery-arrow previous" aria-label="Previous property photo" onClick={(event) => { event.stopPropagation(); setActiveImageIndex((index) => (index - 1 + imageSources.length) % imageSources.length); }}><ChevronLeft /></button>
+        <button type="button" className="property-preview-gallery-arrow next" aria-label="Next property photo" onClick={(event) => { event.stopPropagation(); setActiveImageIndex((index) => (index + 1) % imageSources.length); }}><ChevronRight /></button>
+        <div className="property-preview-gallery-dots" aria-label={`Photo ${activeImageIndex + 1} of ${imageSources.length}`}>{imageSources.map((source, index) => <button key={`${source}-${index}`} type="button" className={index === activeImageIndex ? 'active' : ''} aria-label={`Show photo ${index + 1}`} aria-current={index === activeImageIndex ? 'true' : undefined} onClick={(event) => { event.stopPropagation(); setActiveImageIndex(index); }} />)}</div>
+      </>}
       <span className="property-preview-count"><Camera /> {Math.max(1, Number(photoCount) || 1)}+</span>
+      {isNewListing && (
+        <div className="property-preview-new-badge">
+          <Sparkles size={12} />
+          <span>NEW</span>
+        </div>
+      )}
       {cashback && Number(String(cashback).replace(/[^\d.]/g, '')) > 0 && (
         <div className="property-preview-cashback">
           <Gift />
@@ -86,15 +115,17 @@ export default function PropertyPreviewCard({
     </div>
   );
 
+  const projectNameContent = <span className="property-preview-project-name">{projectName}</span>;
+
   const projectInformation = (
     <>
       <h3>
-        {linkFeaturedContent ? projectName : projectHref ? <a className="property-preview-project-link" href={projectHref} onClick={openCanonicalLink}>{projectName}</a> : projectName}
+        {linkFeaturedContent ? projectNameContent : projectHref ? <a className="property-preview-project-link" href={projectHref} onClick={openCanonicalLink}>{projectNameContent}</a> : projectNameContent}
         {showNameBadge && <BadgeCheck className="property-name-verified-badge" aria-label="Verified property" />}
       </h3>
       <p className="property-preview-location"><MapPin /> {location || 'Chakan, Pune'}</p>
       <div className="property-preview-legal">
-        <span className="legal"><Leaf /> {legalStatus}</span>
+        {!isHomeFeatured && <span className="legal"><Leaf /> {legalStatus}</span>}
         <span className="title"><FileCheck2 /> {titleStatus}</span>
       </div>
       <div className="property-preview-price">{!isHomeFeatured && <small>Starting from</small>}<strong>{formatPrice(startingPrice)}</strong></div>
@@ -103,7 +134,7 @@ export default function PropertyPreviewCard({
 
   return (
     <article
-      className={`property-preview-card${isHomeFeatured ? ' property-preview-card--home-featured' : ''}`}
+      className={`property-preview-card${isHomeFeatured ? ' property-preview-card--home-featured' : ''}${isSavedFeatured ? ' property-preview-card--saved-featured' : ''}`}
       role="button"
       tabIndex={0}
       aria-label={`View ${projectName}`}
@@ -119,7 +150,7 @@ export default function PropertyPreviewCard({
 
       <div className="property-preview-content">
         <div className="property-preview-copy">
-          <span className="property-preview-label">by <button type="button" disabled={!onDeveloperClick} onClick={(event) => { event.stopPropagation(); onDeveloperClick?.(); }}>{developerName || 'Verified Developer'} <Check /></button></span>
+      <span className="property-preview-label">{isSavedFeatured ? 'Listed by ' : 'by '}<button type="button" disabled={!onDeveloperClick} onClick={(event) => { event.stopPropagation(); onDeveloperClick?.(); }}>{developerName || 'Verified Developer'} <Check /></button></span>
           {linkFeaturedContent ? <a className="property-preview-primary-link" href={projectHref} onClick={openCanonicalLink}>{projectInformation}</a> : projectInformation}
         </div>
         <div className="property-preview-actions">

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Zinoo Loading Screen</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      min-height: 100dvh;
+      background-color: #ffffff;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    /* Fullscreen Wrapper matching exact image */
+    .zinoo-splash-stage {
+      position: relative;
+      width: 100%;
+      height: 100dvh;
+      max-width: calc(100dvh * (610 / 1024));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background-color: #ffffff;
+    }
+
+    /* The exact splash image provided by the user */
+    .zinoo-splash-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    /* Live Animated Glowing Shimmer Effect over the Progress Bar */
+    .progress-shimmer-overlay {
+      position: absolute;
+      top: 83.2%;
+      left: 27%;
+      width: 46%;
+      height: 1.1%;
+      border-radius: 999px;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .progress-shimmer-beam {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, 0.7) 50%,
+        rgba(255, 255, 255, 0) 100%
+      );
+      transform: translateX(-100%);
+      animation: shimmer-sweep 1.8s ease-in-out infinite;
+    }
+
+    @keyframes shimmer-sweep {
+      0% {
+        transform: translateX(-100%);
+      }
+      100% {
+        transform: translateX(200%);
+      }
+    }
+
+    /* On mobile full-screen */
+    @media (max-width: 610px) {
+      .zinoo-splash-stage {
+        max-width: 100vw;
+      }
+      .zinoo-splash-img {
+        object-fit: cover;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="zinoo-splash-stage">
+    <!-- Exact User-Provided Artwork -->
+    <img src="/zinoo-splash.png" class="zinoo-splash-img" alt="Zinoo Loading Screen" />
+
+    <!-- Subtle Live Shimmer over the progress bar -->
+    <div class="progress-shimmer-overlay" aria-hidden="true">
+      <div class="progress-shimmer-beam"></div>
+    </div>
+  </div>
+
+</body>
+</html>

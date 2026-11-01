@@ -6,7 +6,7 @@ import { Search } from 'lucide-react';
  * Keep layout and visual styling centralized here; screens provide behavior only.
  */
 export default function SearchBar({
-  placeholder = 'Search projects, layouts or locations...',
+  placeholder = 'Search projects, locations...',
   value = '',
   onChange,
   onTap,

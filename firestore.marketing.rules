@@ -1,7 +1,6 @@
-// Rules for the Standard `(default)` database, which only stores WhatsApp
-// templates and campaign delivery data. Enterprise account records cannot be
-// read from this database, so access is granted through a server-provisioned
-// marker after the callable verifies the Enterprise admin role.
+// Rules for the Standard `(default)` database, which stores WhatsApp data and
+// server-authored policy projections for Cloud Storage. Enterprise account
+// records remain in the named `default` database and are never copied here.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
@@ -13,6 +12,14 @@ service cloud.firestore {
     match /whatsapp_admins/{userId} {
       allow read: if signedIn() && request.auth.uid == userId;
       allow write: if false;
+    }
+
+    match /flat_listing_storage_access/{userId} {
+      allow read, write: if false;
+    }
+
+    match /flat_listing_visibility/{listingId} {
+      allow read, write: if false;
     }
 
     match /whatsapp_templates/{templateId} {

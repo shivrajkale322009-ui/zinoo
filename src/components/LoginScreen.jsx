@@ -49,6 +49,7 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
   const nativeVerificationIdRef = useRef(null);
   const nativeAutoCodeRef = useRef(null);
   const nativeRequestTimeoutRef = useRef(null);
+  const nativeCodeRequestPendingRef = useRef(false);
   const appVersionRef = useRef(null);
   const brandTapCountRef = useRef(0);
   const brandTapResetRef = useRef(null);
@@ -95,6 +96,7 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
   }, [getAppVersion]);
 
   const clearNativePhoneAttempt = useCallback(async () => {
+    nativeCodeRequestPendingRef.current = false;
     if (nativeRequestTimeoutRef.current) window.clearTimeout(nativeRequestTimeoutRef.current);
     nativeRequestTimeoutRef.current = null;
     nativeVerificationIdRef.current = null;
@@ -201,6 +203,7 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
 
   const startNativePhoneAuth = useCallback(async (phoneNumberToVerify) => {
     await clearNativePhoneAttempt();
+    nativeCodeRequestPendingRef.current = true;
     authTrace('NATIVE_AUTH_START', {
       flow: 'phone',
       platform: Capacitor.getPlatform(),
@@ -212,6 +215,8 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
     authTrace('OTP_NUMBER_NORMALIZED', { flow: 'phone', format: '+91**********', validE164: /^\+91[6-9]\d{9}$/.test(phoneNumberToVerify) });
 
     const codeSentHandle = await FirebaseAuthentication.addListener('phoneCodeSent', async ({ verificationId }) => {
+      nativeCodeRequestPendingRef.current = false;
+      authRequestInFlight.current = false;
       if (nativeRequestTimeoutRef.current) window.clearTimeout(nativeRequestTimeoutRef.current);
       nativeRequestTimeoutRef.current = null;
       nativeVerificationIdRef.current = verificationId;
@@ -241,6 +246,8 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
     });
 
     const failedHandle = await FirebaseAuthentication.addListener('phoneVerificationFailed', async (event) => {
+      nativeCodeRequestPendingRef.current = false;
+      authRequestInFlight.current = false;
       const diagnostic = await logPhoneAuthFailure('verification-failed', event);
       setError(phoneAuthErrorMessage(diagnostic));
       setLoading(false);
@@ -249,6 +256,8 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
 
     nativePhoneListenerHandlesRef.current.push(codeSentHandle, completedHandle, failedHandle);
     nativeRequestTimeoutRef.current = window.setTimeout(async () => {
+      nativeCodeRequestPendingRef.current = false;
+      authRequestInFlight.current = false;
       const timeoutError = { code: 'auth/session-expired', message: 'Phone verification timed out before a code was sent.' };
       await logPhoneAuthFailure('verification-timeout', timeoutError);
       setError('Phone verification timed out. Please request a new OTP.');
@@ -302,7 +311,7 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
           throw new Error('FirebaseAuthentication is not registered in the installed native app. Rebuild and reinstall the Android APK after running Capacitor sync.');
         }
         authTrace('GOOGLE_SIGNIN_START', { flow: 'google', sdk: '@capacitor-firebase/authentication' });
-        const result = await FirebaseAuthentication.signInWithGoogle();
+        const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: false });
         authTrace('GOOGLE_ACCOUNT_SELECTED', { flow: 'google', credentialPresent: Boolean(result?.credential) });
         const idToken = result.credential?.idToken;
         const accessToken = result.credential?.accessToken;
@@ -468,6 +477,7 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
       setStep('otp');
     } catch (err) {
       const cooldown = delayOtpRetry(err?.code);
+      if (Capacitor.getPlatform() === 'android') await clearNativePhoneAttempt();
       if (!mountedRef.current) return;
       setRetrySeconds(cooldown);
       console.error('[Zinoo Auth] signInWithPhoneNumber rejected', {
@@ -489,8 +499,11 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
       setError(phoneAuthErrorMessage(diagnostic));
     }
     finally {
-      authRequestInFlight.current = false;
-      if (mountedRef.current) setLoading(false);
+      // Android resolves when the request starts; its events finish the request.
+      if (!nativeCodeRequestPendingRef.current) {
+        authRequestInFlight.current = false;
+        if (mountedRef.current) setLoading(false);
+      }
     }
   };
   const handleVerifyOtp = async (event) => {
@@ -550,12 +563,16 @@ function LoginScreen({ onBackToLanding, initialStep = 'home', initialPhone = '',
   const formattedPhone = phoneNumber ? `${phoneNumber.slice(0, 5)} ${phoneNumber.slice(5)}` : '';
 
   return <div className={`login-screen ${presentation === 'modal' ? 'login-screen-modal' : ''}`} role={presentation === 'modal' ? 'dialog' : undefined} aria-modal={presentation === 'modal' ? 'true' : undefined} aria-label={presentation === 'modal' ? 'Sign in to continue' : undefined}>
+    {loading && ['home', 'phone', 'otp'].includes(step) && <div className="login-android-verifying" role="status" aria-live="polite">
+      <div className="login-android-verifying-card">
+        <Loader className="spin" aria-hidden="true" />
+        <span>{step === 'otp' ? 'Checking your verification code' : 'Verifying your number'}</span>
+        <span className="login-android-verifying-dots" aria-hidden="true"><i /><i /><i /></span>
+      </div>
+    </div>}
     {onBackToLanding && <button type="button" className="login-back-to-site" onClick={onBackToLanding} aria-label="Close login"><ChevronLeft size={20} /></button>}
     <header className="login-hero">
-      {presentation !== 'modal' && <button type="button" className="login-brand-trigger" onClick={handleBrandTap} aria-label="Zinoo">
-        <img className="login-brand-wordmark" src="/brand/zinoo-logo.png" alt="Zinoo"/>
-      </button>}
-      {presentation !== 'modal' && <p>Find verified plots. Book visits. Claim cashback.</p>}
+      <h1 className="login-dream-heading">Login for best dream homes</h1>
     </header>
 
     <main className="login-auth-panel">{error && <div className="login-error">⚠️ {error}</div>}

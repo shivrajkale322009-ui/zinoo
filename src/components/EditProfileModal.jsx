@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { updateDoc, doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { auth, db } from '../firebaseConfig';
@@ -121,8 +122,8 @@ function EditProfileModal({
     }
   };
 
-  return (
-    <div className={mobilePage ? 'seller-edit-profile-page' : 'modal-overlay'}>
+  const content = (
+    <div className={mobilePage ? 'seller-edit-profile-page' : 'modal-overlay edit-profile-modal-overlay'}>
       <div className={mobilePage ? 'seller-edit-profile-content' : 'modal-content edit-profile-modal'}>
         <div className={mobilePage ? 'seller-edit-profile-bar' : 'modal-header'}>
           {mobilePage && <button type="button" onClick={onClose} aria-label="Back to profile"><ArrowLeft size={23} /></button>}
@@ -208,6 +209,7 @@ function EditProfileModal({
       </div>
     </div>
   );
+  return mobilePage ? content : createPortal(content, document.body);
 }
 
 export default EditProfileModal;

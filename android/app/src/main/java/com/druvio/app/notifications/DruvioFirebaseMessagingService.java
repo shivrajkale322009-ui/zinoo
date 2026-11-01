@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
@@ -73,13 +74,14 @@ public class DruvioFirebaseMessagingService extends FirebaseMessagingService {
         );
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, DruvioFcmManager.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_druvio)
+            .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.drawable.zinoo_push_large_icon))
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSound(Uri.parse("android.resource://" + getPackageName() + "/" + R.raw.zinoo_notification_sound))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
             .setContentIntent(pendingIntent);
         NotificationManagerCompat.from(this).notify(requestCode, builder.build());
     }

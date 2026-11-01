@@ -1,10 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import * as pdfjsLib from 'pdfjs-dist/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   File,
   FileImage,
   FileSpreadsheet,
   FileText,
+  Download,
   Heart,
   Maximize2,
   MoreVertical,
@@ -34,6 +40,15 @@ const MAX_DOCUMENT_SIZE = 50 * 1024 * 1024;
 const idFor = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const extensionFor = (name = '') => name.split('.').pop()?.toLowerCase() || '';
 const safeFileName = (name = 'file') => name.replace(/[^a-zA-Z0-9._-]/g, '-');
+const bytesToBase64 = (bytes) => {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+};
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 const documentContentDisposition = (name) => `inline; filename="${safeFileName(name)}"`;
 const fileLabel = (bytes = 0) => {
   if (!bytes) return '—';
@@ -135,7 +150,7 @@ export const openDocumentPreview = (document, setViewer) => {
     return;
   }
   const previewKind = getProjectDocumentPreviewKind(document);
-  if (isMobileDocumentViewport()) {
+  if (isMobileDocumentViewport() || previewKind === 'pdf') {
     setViewer(document);
     return;
   }
@@ -163,10 +178,312 @@ function UploadTask({ item }) {
   );
 }
 
+function AndroidPdfPreview({ data, title, zoom, onZoomChange, onError, loadingProgress }) {
+  const [pdfDocument, setPdfDocument] = useState(null);
+  const [pageCount, setPageCount] = useState(0);
+  const [renderedPageCount, setRenderedPageCount] = useState(0);
+  const [renderError, setRenderError] = useState('');
+  const [viewportRevision, setViewportRevision] = useState(0);
+  const pagesContainerRef = useRef(null);
+  const canvasRefs = useRef([]);
+  const renderTasksRef = useRef([]);
+  const pinchRef = useRef(null);
+  const panRef = useRef(null);
+  const gestureFrameRef = useRef(0);
+  const tapRef = useRef(null);
+  const touchStartRef = useRef(null);
+  const renderedScalesRef = useRef([]);
+  const scrollTimerRef = useRef(0);
+  useEffect(() => () => {
+    cancelAnimationFrame(gestureFrameRef.current);
+    clearTimeout(scrollTimerRef.current);
+  }, []);
+  const handleScroll = () => {
+    clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      if (!pinchRef.current && !panRef.current) setViewportRevision((value) => value + 1);
+    }, 180);
+  };
+  const displayedZoomRef = useRef(zoom);
+  const pageSizesRef = useRef([]);
+  const resizePages = (value) => {
+    displayedZoomRef.current = value;
+    canvasRefs.current.forEach((canvas, index) => {
+      const size = pageSizesRef.current[index];
+      if (!canvas || !size) return;
+      canvas.style.width = `${size.width * value}px`;
+      canvas.style.height = `${size.height * value}px`;
+    });
+  };
+  useEffect(() => { resizePages(zoom); }, [zoom]);
+  const errorCallbackRef = useRef(onError);
+  errorCallbackRef.current = onError;
+
+  useEffect(() => {
+    let cancelled = false;
+    setRenderedPageCount(0);
+    renderedScalesRef.current = [];
+    pageSizesRef.current = [];
+    const loadingTask = pdfjsLib.getDocument({ data: data.slice() });
+    loadingTask.promise.then((loadedDocument) => {
+      if (cancelled) {
+        loadedDocument.destroy();
+        return;
+      }
+      setPdfDocument(loadedDocument);
+      setPageCount(loadedDocument.numPages);
+      setRenderError('');
+    }).catch((error) => {
+      if (!cancelled) {
+        console.error('[Zinoo Documents] PDF render failed', error);
+        setRenderError('This PDF could not be displayed. Please try again.');
+        onError?.();
+      }
+    });
+    return () => {
+      cancelled = true;
+      renderTasksRef.current.forEach((task) => task.cancel());
+      renderTasksRef.current = [];
+      loadingTask.destroy();
+      pdfDocument?.destroy?.();
+    };
+  }, [data]);
+
+  useEffect(() => {
+    if (!pdfDocument || !pageCount) return undefined;
+    let cancelled = false;
+    renderTasksRef.current.forEach((task) => task.cancel());
+    renderTasksRef.current = [];
+    const renderPages = async () => {
+      try {
+        const container = pagesContainerRef.current;
+        const bounds = container.getBoundingClientRect();
+        const pageOrder = Array.from({ length: pageCount }, (_, index) => index + 1);
+        const visiblePages = new Set(pageOrder.filter((number) => {
+          const rect = canvasRefs.current[number - 1]?.getBoundingClientRect();
+          return rect && rect.bottom >= bounds.top && rect.top <= bounds.bottom;
+        }));
+        pageOrder.sort((a, b) => Number(visiblePages.has(b)) - Number(visiblePages.has(a)));
+        for (const pageNumber of pageOrder) {
+          if (cancelled) return;
+          // Keep distant pages lightweight; sharpen the visible pages first.
+          const renderZoom = visiblePages.has(pageNumber) ? zoom : 1;
+          if (renderedScalesRef.current[pageNumber - 1] === renderZoom
+            || (!visiblePages.has(pageNumber) && renderedScalesRef.current[pageNumber - 1])) continue;
+          const page = await pdfDocument.getPage(pageNumber);
+          if (cancelled) return;
+          const canvas = canvasRefs.current[pageNumber - 1];
+          if (!canvas) continue;
+          // Render offscreen so the visible page never blanks during zoom.
+          const buffer = document.createElement('canvas');
+          const context = buffer.getContext('2d');
+          if (!context) continue;
+          const baseViewport = page.getViewport({ scale: 1 });
+          const availableWidth = Math.max(240, (pagesContainerRef.current?.clientWidth || window.innerWidth) - 24);
+          const scale = Math.min(availableWidth / baseViewport.width, 1.5) * renderZoom;
+          const viewport = page.getViewport({ scale });
+          const outputScale = Math.min(window.devicePixelRatio || 1, 2.5, Math.sqrt(8000000 / (viewport.width * viewport.height)));
+          buffer.width = Math.ceil(viewport.width * outputScale);
+          buffer.height = Math.ceil(viewport.height * outputScale);
+          pageSizesRef.current[pageNumber - 1] = { width: viewport.width / renderZoom, height: viewport.height / renderZoom };
+          const renderTask = page.render({
+            canvasContext: context,
+            viewport,
+            transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0]
+          });
+          renderTasksRef.current.push(renderTask);
+          await renderTask.promise;
+          if (cancelled) return;
+          canvas.width = buffer.width;
+          canvas.height = buffer.height;
+          canvas.getContext('2d').drawImage(buffer, 0, 0);
+          buffer.width = buffer.height = 0;
+          renderedScalesRef.current[pageNumber - 1] = renderZoom;
+          resizePages(displayedZoomRef.current);
+          setRenderedPageCount((count) => Math.max(count, pageNumber));
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error('[Zinoo Documents] PDF page render failed', error);
+          setRenderError('Some pages in this PDF could not be displayed.');
+          errorCallbackRef.current?.();
+        }
+      }
+    };
+    const timer = window.setTimeout(() => void renderPages(), renderedPageCount ? 250 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      renderTasksRef.current.forEach((task) => task.cancel());
+    };
+  }, [pdfDocument, pageCount, zoom, viewportRevision]);
+
+  const distanceBetweenTouches = (touches) => {
+    const x = touches[0].clientX - touches[1].clientX;
+    const y = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(x, y);
+  };
+  const handlePinchStart = (event) => {
+    cancelAnimationFrame(gestureFrameRef.current);
+    if (event.touches.length === 1) {
+      const { clientX: x, clientY: y } = event.touches[0];
+      touchStartRef.current = { x, y, time: performance.now(), moved: false };
+      panRef.current = { x, y, time: performance.now(), vx: 0, vy: 0 };
+    }
+    if (event.touches.length === 2) {
+      touchStartRef.current = null;
+      tapRef.current = null;
+      panRef.current = null;
+      const distance = distanceBetweenTouches(event.touches);
+      const rect = pagesContainerRef.current?.getBoundingClientRect();
+      pinchRef.current = {
+        startDistance: distance,
+        startZoom: displayedZoomRef.current,
+        zoom: displayedZoomRef.current,
+        midpointX: (event.touches[0].clientX + event.touches[1].clientX) / 2,
+        midpointY: (event.touches[0].clientY + event.touches[1].clientY) / 2,
+        scrollLeft: pagesContainerRef.current?.scrollLeft || 0,
+        scrollTop: pagesContainerRef.current?.scrollTop || 0,
+        offsetLeft: rect ? ((event.touches[0].clientX + event.touches[1].clientX) / 2) - rect.left : 0,
+        offsetTop: rect ? ((event.touches[0].clientY + event.touches[1].clientY) / 2) - rect.top : 0
+      };
+    }
+  };
+  const handlePinchMove = (event) => {
+    if (event.touches.length === 1 && panRef.current && !pinchRef.current) {
+      const touch = event.touches[0];
+      const container = pagesContainerRef.current;
+      const previous = panRef.current;
+      const elapsed = Math.max(8, performance.now() - previous.time);
+      const dx = previous.x - touch.clientX;
+      const dy = previous.y - touch.clientY;
+      container.scrollLeft += dx;
+      container.scrollTop += dy;
+      if (touchStartRef.current && Math.hypot(touch.clientX - touchStartRef.current.x, touch.clientY - touchStartRef.current.y) > 10) touchStartRef.current.moved = true;
+      panRef.current = { x: touch.clientX, y: touch.clientY, time: performance.now(), vx: dx / elapsed, vy: dy / elapsed };
+      return;
+    }
+    if (!pinchRef.current || event.touches.length !== 2) return;
+    const pinch = pinchRef.current;
+    const nextZoom = Math.min(3.5, Math.max(0.75, pinch.startZoom * (distanceBetweenTouches(event.touches) / pinch.startDistance)));
+    pinch.zoom = nextZoom;
+    const centerX = (event.touches[0].clientX + event.touches[1].clientX) / 2;
+    const centerY = (event.touches[0].clientY + event.touches[1].clientY) / 2;
+    const container = pagesContainerRef.current;
+    cancelAnimationFrame(gestureFrameRef.current);
+    gestureFrameRef.current = requestAnimationFrame(() => {
+      resizePages(nextZoom);
+      if (!container) return;
+      container.scrollLeft = (pinch.scrollLeft + pinch.offsetLeft) * nextZoom / pinch.startZoom - pinch.offsetLeft + pinch.midpointX - centerX;
+      container.scrollTop = (pinch.scrollTop + pinch.offsetTop) * nextZoom / pinch.startZoom - pinch.offsetTop + pinch.midpointY - centerY;
+    });
+  };
+  const handlePinchEnd = (event) => {
+    const wasPinching = Boolean(pinchRef.current);
+    if (wasPinching) {
+      cancelAnimationFrame(gestureFrameRef.current);
+      resizePages(pinchRef.current.zoom);
+      onZoomChange(pinchRef.current.zoom);
+    }
+    const start = touchStartRef.current;
+    const pan = panRef.current;
+    pinchRef.current = null;
+    panRef.current = null;
+    touchStartRef.current = null;
+    if (event.type === 'touchcancel' || wasPinching) return;
+    if (start && !start.moved && performance.now() - start.time < 280) {
+      const last = tapRef.current;
+      if (last && performance.now() - last.time < 320 && Math.hypot(start.x - last.x, start.y - last.y) < 32) {
+        tapRef.current = null;
+        const container = pagesContainerRef.current;
+        const rect = container.getBoundingClientRect();
+        const x = start.x - rect.left;
+        const y = start.y - rect.top;
+        const initialZoom = displayedZoomRef.current;
+        const target = initialZoom > 1.2 ? 1 : 2.5;
+        const left = container.scrollLeft;
+        const top = container.scrollTop;
+        const started = performance.now();
+        const animate = (now) => {
+          const progress = Math.min(1, (now - started) / 180);
+          const value = initialZoom + (target - initialZoom) * (1 - (1 - progress) ** 3);
+          resizePages(value);
+          container.scrollLeft = (left + x) * value / initialZoom - x;
+          container.scrollTop = (top + y) * value / initialZoom - y;
+          if (progress < 1) gestureFrameRef.current = requestAnimationFrame(animate);
+          else onZoomChange(target);
+        };
+        gestureFrameRef.current = requestAnimationFrame(animate);
+      } else tapRef.current = { ...start, time: performance.now() };
+      return;
+    }
+    tapRef.current = null;
+    if (!pan || performance.now() - pan.time > 80) return;
+    let { vx, vy } = pan;
+    let lastTime = performance.now();
+    const coast = (now) => {
+      const elapsed = Math.min(32, now - lastTime);
+      lastTime = now;
+      const container = pagesContainerRef.current;
+      container.scrollLeft += vx * elapsed;
+      container.scrollTop += vy * elapsed;
+      const friction = Math.exp(-elapsed / 180);
+      vx *= friction;
+      vy *= friction;
+      if (Math.hypot(vx, vy) > 0.02) gestureFrameRef.current = requestAnimationFrame(coast);
+    };
+    gestureFrameRef.current = requestAnimationFrame(coast);
+  };
+
+  if (renderError) return <div className="document-preview-unavailable" role="alert"><FileText size={48} /><p>{renderError}</p></div>;
+  return (
+    <div ref={pagesContainerRef} className="android-pdf-preview" aria-label={`${title}, ${pageCount || 'loading'} pages`} onScroll={handleScroll} onTouchStart={handlePinchStart} onTouchMove={handlePinchMove} onTouchEnd={handlePinchEnd} onTouchCancel={handlePinchEnd}>
+      {loadingProgress < 100 && <div className="pdf-loading-overlay" role="status" aria-live="polite">
+        <div className="pdf-loading-card">
+          <FileText size={34} aria-hidden="true" />
+          <strong>{loadingProgress}%</strong>
+          <span>{loadingProgress >= 100 ? 'Preparing pages' : 'Downloading PDF'}</span>
+          <i><b style={{ width: `${loadingProgress}%` }} /></i>
+        </div>
+      </div>}
+      {pageCount > 0 && renderedPageCount === 0 && loadingProgress >= 100 && <div className="pdf-loading-overlay" role="status" aria-live="polite">
+        <div className="pdf-loading-card"><FileText size={34} aria-hidden="true" /><strong>{Math.round((renderedPageCount / pageCount) * 100)}%</strong><span>Preparing page {Math.min(renderedPageCount + 1, pageCount)} of {pageCount}</span><i><b style={{ width: `${Math.round((renderedPageCount / pageCount) * 100)}%` }} /></i></div>
+      </div>}
+      {pageCount === 0 && loadingProgress >= 100 && <div className="pdf-loading-overlay" role="status"><div className="pdf-loading-card"><FileText size={34} aria-hidden="true" /><strong>100%</strong><span>Preparing pages</span><i><b style={{ width: '100%' }} /></i></div></div>}
+      {Array.from({ length: pageCount }, (_, index) => (
+        <canvas key={index} ref={(node) => { canvasRefs.current[index] = node; }} aria-label={`Page ${index + 1}`} />
+      ))}
+    </div>
+  );
+}
+
 export function InAppDocumentViewer({ document: activeDocument, onClose }) {
   const [loadError, setLoadError] = useState('');
+  const [androidPdfData, setAndroidPdfData] = useState(null);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [androidPdfCachePath, setAndroidPdfCachePath] = useState('');
+  const [actionStatus, setActionStatus] = useState('');
+  const [zoom, setZoom] = useState(1);
   const closeButtonRef = useRef(null);
-  useEffect(() => setLoadError(''), [activeDocument]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!activeDocument) return undefined;
+    const handleBack = (event) => {
+      event.preventDefault();
+      onCloseRef.current();
+    };
+    window.addEventListener('zinoo:document-back', handleBack);
+    return () => window.removeEventListener('zinoo:document-back', handleBack);
+  }, [Boolean(activeDocument)]);
+  useEffect(() => {
+    setLoadError('');
+    setAndroidPdfData(null);
+    setDownloadProgress(0);
+    setAndroidPdfCachePath('');
+    setActionStatus('');
+    setZoom(1);
+  }, [activeDocument]);
   useEffect(() => {
     if (!activeDocument) return;
     const previousFocus = document.activeElement;
@@ -181,13 +498,12 @@ export function InAppDocumentViewer({ document: activeDocument, onClose }) {
       previousFocus?.focus?.();
     };
   }, [activeDocument, onClose]);
-  if (!activeDocument) return null;
-  const name = documentName(activeDocument);
-  const previewKind = getProjectDocumentPreviewKind(activeDocument);
+  const name = activeDocument ? documentName(activeDocument) : '';
+  const previewKind = activeDocument ? getProjectDocumentPreviewKind(activeDocument) : 'invalid';
   const isImage = previewKind === 'image';
   const isText = previewKind === 'text';
   const isPDF = previewKind === 'pdf' || name.toLowerCase().endsWith('.pdf');
-  const sourceUrl = documentUrl(activeDocument);
+  const sourceUrl = activeDocument ? documentUrl(activeDocument) : '';
   const isGoogleHostedDocument = isGoogleDocumentUrl(sourceUrl);
 
   const isLocalUrl = (url) => {
@@ -202,7 +518,107 @@ export function InAppDocumentViewer({ document: activeDocument, onClose }) {
 
   const isLocal = isLocalUrl(sourceUrl);
   const validUrl = Boolean(parseDocumentUrl(sourceUrl));
-  const errorMessage = activeDocument.previewError || loadError;
+  const errorMessage = activeDocument?.previewError || loadError;
+  const isNativeAndroid = Capacitor.getPlatform() === 'android';
+  const useAndroidPdfRenderer = isNativeAndroid && isPDF && validUrl && !isGoogleHostedDocument;
+  useEffect(() => {
+    if (!activeDocument || !useAndroidPdfRenderer || errorMessage) return undefined;
+    let cancelled = false;
+    const cachePath = `pdf-previews/${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`;
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      setLoadError('The PDF is taking too long to load. Check your connection and try again.');
+    }, 70000);
+    let progressListener;
+    const downloadTask = Filesystem.addListener('progress', (event) => {
+      if (cancelled || timedOut || event.url !== sourceUrl || !event.contentLength) return;
+      setDownloadProgress(Math.min(99, Math.round((event.bytes / event.contentLength) * 100)));
+    }).then(async (listener) => {
+      progressListener = listener;
+      if (cancelled) { await listener.remove(); return; }
+      return Filesystem.downloadFile({
+        url: sourceUrl,
+        path: cachePath,
+        directory: Directory.Cache,
+        recursive: true,
+        progress: true,
+        connectTimeout: 20000,
+        readTimeout: 60000
+      });
+    });
+    downloadTask
+      .then(async () => {
+        if (cancelled || timedOut) return;
+        // Use the same relative path for every cache operation. The download
+        // result is an absolute path and must not be prefixed with Cache again.
+        setAndroidPdfCachePath(cachePath);
+        return Filesystem.readFile({ path: cachePath, directory: Directory.Cache });
+      })
+      .then((cached) => {
+        if (!cached || cancelled || timedOut) return;
+        const binary = atob(String(cached.data || '').replace(/^data:[^,]*,/, ''));
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        return bytes;
+      })
+      .then((bytes) => {
+        if (cancelled || timedOut || !bytes) return;
+        window.clearTimeout(timeout);
+        setDownloadProgress(100);
+        setAndroidPdfData(bytes);
+      })
+      .catch((error) => {
+        if (!cancelled && !timedOut) {
+          console.error('[Zinoo Documents] Android PDF load failed', {
+            code: error?.code || 'unknown',
+            message: error?.message || String(error),
+            storagePathAvailable: Boolean(activeDocument.storagePath || activeDocument.path)
+          });
+          setLoadError('Could not download or read this PDF. Close the preview and try again.');
+        }
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        progressListener?.remove?.();
+        if (cancelled || timedOut) Filesystem.deleteFile({ path: cachePath, directory: Directory.Cache }).catch(() => {});
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeout);
+      progressListener?.remove?.();
+      if (cachePath) Filesystem.deleteFile({ path: cachePath, directory: Directory.Cache }).catch(() => {});
+    };
+  }, [activeDocument, sourceUrl, useAndroidPdfRenderer]);
+  const savePdfToDevice = async () => {
+    if (!androidPdfData) return;
+    try {
+      let permission = await Filesystem.checkPermissions();
+      if (permission.publicStorage !== 'granted') permission = await Filesystem.requestPermissions();
+      if (permission.publicStorage !== 'granted') {
+        setActionStatus('Storage permission is needed to save this PDF.');
+        return;
+      }
+      const base64 = bytesToBase64(androidPdfData);
+      const outputName = safeFileName(name.toLowerCase().endsWith('.pdf') ? name : `${name}.pdf`);
+      await Filesystem.writeFile({ path: outputName, directory: Directory.Documents, data: base64 });
+      setActionStatus('PDF saved to Documents.');
+    } catch (error) {
+      console.error('[Zinoo Documents] PDF save failed', error);
+      setActionStatus('Could not save the PDF. Please try again.');
+    }
+  };
+  const sharePdf = async () => {
+    if (!androidPdfCachePath) return;
+    try {
+      const { uri } = await Filesystem.getUri({ path: androidPdfCachePath, directory: Directory.Cache });
+      await Share.share({ title: name, files: [uri], dialogTitle: 'Share document' });
+    } catch (error) {
+      console.error('[Zinoo Documents] PDF share failed', error);
+      setActionStatus('Could not open the share menu. Please try again.');
+    }
+  };
+  if (!activeDocument) return null;
   // Defense in depth: even if a caller bypasses openDocumentPreview(), a
   // Google Docs/Drive URL can never become an iframe source.
   const canRenderDirectly = validUrl && !isGoogleHostedDocument && (isImage || isText || isPDF);
@@ -212,17 +628,31 @@ export function InAppDocumentViewer({ document: activeDocument, onClose }) {
       <div className="document-viewer-shell">
         <div className="document-viewer-header">
           <div><span>Document preview</span><h3 id="property-document-title">{name}</h3></div>
-          <button ref={closeButtonRef} type="button" onClick={onClose} aria-label="Close document viewer"><X size={19} /></button>
+          <div className="document-viewer-header-actions">
+            {useAndroidPdfRenderer && <>
+              <button type="button" onClick={() => setZoom((current) => Math.max(0.75, Math.round((current - 0.25) * 4) / 4))} aria-label="Zoom out" disabled={zoom <= 0.75}><ZoomOut size={18} /></button>
+              <span className="document-viewer-zoom-level">{Math.round(zoom * 100)}%</span>
+              <button type="button" onClick={() => setZoom((current) => Math.min(3.5, Math.round((current + 0.25) * 4) / 4))} aria-label="Zoom in" disabled={zoom >= 3.5}><ZoomIn size={18} /></button>
+              <button type="button" onClick={savePdfToDevice} aria-label="Download PDF" disabled={!androidPdfData}><Download size={18} /></button>
+              <button type="button" onClick={sharePdf} aria-label="Share PDF" disabled={!androidPdfCachePath}><Share2 size={18} /></button>
+            </>}
+            <button ref={closeButtonRef} type="button" onClick={onClose} aria-label="Close document viewer"><X size={19} /></button>
+          </div>
         </div>
+        {actionStatus && <div className="document-action-status" role="status">{actionStatus}</div>}
         <div className="document-viewer-content">
           {errorMessage ? (
             <div className="document-preview-unavailable" role="alert">
               <FileText size={48} />
               <p>{errorMessage}</p>
-              {validUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Open document</a>}
+              {validUrl && !isNativeAndroid && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Open document</a>}
             </div>
           ) : isImage && canRenderDirectly ? (
             <img src={sourceUrl} alt={name} onError={() => setLoadError('This image could not be loaded. It may be unavailable or access-restricted.')} />
+          ) : useAndroidPdfRenderer ? (
+            androidPdfData
+              ? <AndroidPdfPreview data={androidPdfData} title={name} zoom={zoom} loadingProgress={downloadProgress} onZoomChange={setZoom} onError={() => setLoadError('This PDF could not be rendered in the app. Please try downloading it again.')} />
+              : <div className="pdf-loading-overlay" role="status" aria-live="polite"><div className="pdf-loading-card"><FileText size={34} aria-hidden="true" /><strong>{downloadProgress}%</strong><span>Downloading PDF</span><i><b style={{ width: `${downloadProgress}%` }} /></i></div></div>
           ) : (isPDF || isText) && canRenderDirectly ? (
             <iframe src={sourceUrl} title={name} onError={() => setLoadError('This document could not be loaded. It may be unavailable or access-restricted.')} />
           ) : (
@@ -233,7 +663,7 @@ export function InAppDocumentViewer({ document: activeDocument, onClose }) {
                 : validUrl
                 ? `A secure in-app preview is not available for this ${isLocal ? 'local ' : ''}document type.`
                 : 'This document has an invalid or missing URL.'}</p>
-              {validUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
+              {validUrl && !isNativeAndroid && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
                 {isGoogleHostedDocument ? 'Open document' : 'Open / Download Document'}
               </a>}
             </div>
@@ -265,12 +695,22 @@ export function ImageLightbox({
   const stageRef = useRef(null);
   const dialogRef = useRef(null);
   const lastTapRef = useRef(0);
+  const videoRefs = useRef(new Map());
   const active = images[index];
   const activeUrl = active?.downloadURL || active?.url || active || '';
+  const isVideo = active?.mediaType === 'video';
   const resetView = () => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
+  useEffect(() => {
+    const refitToViewport = () => {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    };
+    window.addEventListener('resize', refitToViewport);
+    return () => window.removeEventListener('resize', refitToViewport);
+  }, []);
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -281,11 +721,20 @@ export function ImageLightbox({
     if (index >= images.length) setIndex(Math.max(0, images.length - 1));
   }, [images.length, index]);
   useEffect(() => {
+    videoRefs.current.forEach((video, videoIndex) => {
+      if (videoIndex !== index) video.pause();
+    });
+  }, [index]);
+  useEffect(() => {
+    const videos = videoRefs.current;
+    return () => videos.forEach((video) => video.pause());
+  }, []);
+  useEffect(() => {
     if (images.length < 2) return;
     [index - 1, index + 1].forEach((candidateIndex) => {
       const candidate = images[(candidateIndex + images.length) % images.length];
       const url = candidate?.downloadURL || candidate?.url || candidate;
-      if (url) { const image = new Image(); image.src = url; }
+      if (url && candidate?.mediaType !== 'video') { const image = new Image(); image.src = url; }
     });
   }, [images, index]);
   if (!active) return null;
@@ -346,7 +795,7 @@ export function ImageLightbox({
     touchRef.current = null;
   };
   return (
-    <div className="property-image-lightbox" role="dialog" aria-modal="true" aria-label="Image preview"
+    <div className={`property-image-lightbox${isVideo ? ' is-video' : ''}${title || subtitle ? ' has-information' : ''}${onSave || onShare ? ' has-actions' : ''}`} role="dialog" aria-modal="true" aria-label="Property media preview"
       tabIndex={0}
       onKeyDown={(event) => {
         if (event.key === 'Escape') onClose();
@@ -357,7 +806,7 @@ export function ImageLightbox({
       <div
         key={`backdrop-${activeUrl}`}
         className="property-lightbox-backdrop"
-        style={{ backgroundImage: `url("${String(activeUrl).replace(/"/g, '\\"')}")` }}
+        style={isVideo ? undefined : { backgroundImage: `url("${String(activeUrl).replace(/"/g, '\\"')}")` }}
         aria-hidden="true"
       />
       <div className="property-lightbox-toolbar">
@@ -365,20 +814,25 @@ export function ImageLightbox({
         <div>
           {canManage && <button type="button" onClick={() => onReplace(active)} aria-label="Replace image"><RefreshCw /></button>}
           {canManage && <button type="button" onClick={() => onDelete(active)} aria-label="Delete image"><Trash2 /></button>}
-          <button type="button" onClick={() => setShowOptions((value) => !value)} aria-label="More image options" aria-expanded={showOptions}><MoreVertical /></button>
+          {!isVideo && <button type="button" onClick={() => setShowOptions((value) => !value)} aria-label="More image options" aria-expanded={showOptions}><MoreVertical /></button>}
           <button type="button" onClick={onClose} aria-label="Close image preview"><X /></button>
         </div>
       </div>
-      {showOptions && <div className="property-lightbox-options">
+      {showOptions && !isVideo && <div className="property-lightbox-options">
         <button type="button" onClick={() => applyZoom(zoom + .5)}><ZoomIn size={18} /> Zoom in</button>
         <button type="button" onClick={() => applyZoom(zoom - .5)}><ZoomOut size={18} /> Zoom out</button>
         <button type="button" onClick={resetView}><Maximize2 size={18} /> Fit to screen</button>
       </div>}
-      <div className="property-lightbox-stage" ref={stageRef} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}
-        onDoubleClick={() => zoom > 1 ? resetView() : applyZoom(2.5)}>
-        <img key={activeUrl} src={activeUrl} alt={title ? `${title} image ${index + 1}` : `Property image ${index + 1}`}
-          draggable="false" style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }} />
+      <div className="property-lightbox-stage" ref={stageRef} onTouchStart={isVideo ? undefined : onTouchStart} onTouchMove={isVideo ? undefined : onTouchMove} onTouchEnd={isVideo ? undefined : onTouchEnd}
+        onDoubleClick={isVideo ? undefined : () => zoom > 1 ? resetView() : applyZoom(2.5)}>
+        {images.map((media, mediaIndex) => media?.mediaType === 'video' && <video key={media.id || media.downloadURL || media.url || mediaIndex} ref={(node) => { if (node) videoRefs.current.set(mediaIndex, node); else videoRefs.current.delete(mediaIndex); }} src={media.downloadURL || media.url} hidden={mediaIndex !== index} controls playsInline preload={mediaIndex === index || mediaIndex === (index + 1) % images.length ? 'auto' : 'none'} aria-label={title ? `${title} video ${mediaIndex + 1}` : `Property video ${mediaIndex + 1}`} />)}
+        {!isVideo && <img key={activeUrl} src={activeUrl} alt={title ? `${title} image ${index + 1}` : `Property image ${index + 1}`}
+          draggable="false" style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})` }} />}
       </div>
+      {images.length > 1 && <div className="property-lightbox-media-navigation">
+        <button type="button" onClick={() => move(-1)} aria-label="Previous photo or video">‹</button>
+        <button type="button" onClick={() => move(1)} aria-label="Next photo or video">›</button>
+      </div>}
       {(onSave || onShare) && <div className="property-lightbox-actions" aria-label="Property actions">
         {onSave && <button type="button" onClick={onSave} aria-label={saved ? 'Remove from saved projects' : 'Save project'}><Heart fill={saved ? 'currentColor' : 'none'} /></button>}
         {onShare && <button type="button" onClick={onShare} aria-label="Share project"><Share2 /></button>}
@@ -430,16 +884,19 @@ export default function PropertyMediaDocumentsManager({ property, user, onChange
       media: normalized,
       images: normalized.map((image) => image.downloadURL),
       galleryImages: normalized.map((image) => image.downloadURL),
+      gallery: normalized.map((image) => image.downloadURL),
       thumbnail: heroUrl,
       thumbnailUrl: heroUrl,
       thumbnailPath: first?.storagePath || '',
       heroImage: heroUrl,
+      coverImage: heroUrl,
       heroImagePath: first?.storagePath || '',
       display: {
         ...(property.display || {}),
         media: {
           ...(property.display?.media || {}),
-          heroImage: heroUrl
+          heroImage: heroUrl,
+          gallery: normalized.map((image) => ({ id: image.id, url: image.downloadURL, enabled: true, order: image.displayOrder }))
         }
       }
     };
@@ -634,12 +1091,11 @@ export default function PropertyMediaDocumentsManager({ property, user, onChange
     if (!window.confirm('Delete this photo?')) return;
     const nextImages = images.filter((item) => item.id !== image.id);
     const nextChanges = imageChangesFor(nextImages);
-    const previousChanges = imageChangesFor(images);
     const projectRef = doc(db, 'projects', property.id);
     let firestoreUpdated = false;
 
-    // Remove immediately from the editor. If either persistent operation fails,
-    // the previous state and metadata are restored.
+    // Restore only if saving the gallery fails. Storage cleanup must never
+    // restore a URL pointing to a file that may already have been removed.
     onChange?.({ ...property, ...nextChanges });
     setPreviewIndex(null);
     setError('');
@@ -657,21 +1113,21 @@ export default function PropertyMediaDocumentsManager({ property, user, onChange
           await deleteObject(ref(storage, image.storagePath));
         } catch (storageError) {
           // A previously removed object should not block metadata cleanup.
-          if (storageError?.code !== 'storage/object-not-found') throw storageError;
+          if (storageError?.code !== 'storage/object-not-found') {
+            console.warn('[Zinoo Media] Photo removed from gallery; storage cleanup failed', storageError);
+          }
         }
       }
 
       if (import.meta.env.DEV) {
-        const snapshot = await getDoc(projectRef);
-        const storedMedia = snapshot.exists() && Array.isArray(snapshot.data().media) ? snapshot.data().media : [];
         console.info('[Zinoo Media] Image deletion completed', {
           propertyId: property.id,
           imageId: image.id,
           storagePath: image.storagePath || '',
           downloadURL: image.downloadURL || '',
           firestoreDocument: `projects/${property.id}`,
-          imagesRemaining: storedMedia.length,
-          thumbnailId: storedMedia.find((item) => item.isThumbnail)?.id || null
+          imagesRemaining: nextImages.length,
+          thumbnailId: nextImages[0]?.id || null
         });
       }
     } catch (deleteError) {
@@ -683,23 +1139,10 @@ export default function PropertyMediaDocumentsManager({ property, user, onChange
         firebaseError: deleteError
       });
 
-      if (firestoreUpdated) {
-        try {
-          await updateDoc(projectRef, {
-            ...previousChanges,
-            updatedAt: new Date().toISOString(),
-            updatedBy: user.uid
-          });
-        } catch (rollbackError) {
-          console.error('[Zinoo Media] Image deletion rollback failed', {
-            propertyId: property.id,
-            imageId: image.id,
-            firebaseError: rollbackError
-          });
-        }
+      if (!firestoreUpdated) {
+        onChange?.(property);
+        setError('The photo could not be deleted. Please try again.');
       }
-      onChange?.(property);
-      setError('The photo could not be deleted. The previous gallery has been restored.');
     }
   };
 

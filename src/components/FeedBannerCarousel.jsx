@@ -98,7 +98,7 @@ export default function FeedBannerCarousel() {
                   src={banner.imageUrl}
                   alt=""
                   loading={index === 0 ? 'eager' : 'lazy'}
-                  fetchPriority={index === 0 ? 'high' : 'auto'}
+                  fetchpriority={index === 0 ? 'high' : 'auto'}
                   decoding="async"
                   draggable="false"
                   onError={() => skipBrokenImage(banner.id)}
@@ -106,8 +106,8 @@ export default function FeedBannerCarousel() {
               </div>
             ))}
           </div>
-          {banners.length > 1 && (
-            <div className="feed-banner-dots" aria-label="Choose banner">
+          {banners.length > 0 && (
+            <div className="feed-banner-dots" aria-label={banners.length > 1 ? 'Choose banner' : 'Featured banner'}>
               {banners.map((banner, index) => (
                 <button
                   type="button"

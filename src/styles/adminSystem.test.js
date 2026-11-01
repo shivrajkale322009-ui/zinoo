@@ -15,6 +15,23 @@ test('loads the scoped admin system after the legacy and shared design styles', 
   assert.ok(adminSystem > sharedSystem);
 });
 
+test('keeps the admin assistant viewport bounded with chat-only scrolling and a pinned composer', () => {
+  const css = source('./admin-system.css');
+  const legacy = source('../index.css');
+  const assistant = source('../components/AdminAIAssistant.jsx');
+  const panel = source('../components/AdminPanel.jsx');
+
+  assert.match(panel, /admin-content-ai-assistant/);
+  assert.match(css, /\.backoffice-experience:has\(\.admin-content-ai-assistant\)\s*\{[^}]*height:\s*100dvh;[^}]*overflow:\s*hidden;/s);
+  assert.match(css, /\.backoffice-experience:has\(\.admin-content-ai-assistant\) > \.live-app-content\s*\{[^}]*min-height:\s*0;[^}]*flex:\s*1 1 auto;[^}]*overflow:\s*hidden;/s);
+  assert.match(css, /\.admin-shell \.admin-ai-messages\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(css, /\.admin-shell \.admin-ai-composer\s*\{[^}]*flex:\s*0 0 auto;/s);
+  assert.match(css, /\.backoffice-experience:has\(\.admin-content-ai-assistant\) > \.live-app-content > \.admin-shell\s*\{\s*display:\s*flex;\s*flex-direction:\s*column;/s);
+  assert.doesNotMatch(legacy, /\.admin-ai-workspace \.admin-ai-composer textarea\s*\{[^}]*!important/);
+  assert.match(assistant, /messageList\.scrollTo\(\{ top: messageList\.scrollHeight/);
+  assert.doesNotMatch(assistant, /scrollIntoView/);
+});
+
 test('keeps the new admin foundation free of emergency cascade patches', () => {
   const css = source('./admin-system.css');
   assert.doesNotMatch(css, /!important/);
@@ -32,7 +49,7 @@ test('uses purpose-built mobile review lists for both approval workflows', () =>
 test('keeps high-frequency admin lists focused on task-relevant information', () => {
   const admin = source('../components/AdminPanel.jsx');
   assert.doesNotMatch(admin, /<small>Buyer<\/small>/);
-  assert.match(admin, /admin-property-card-seller/);
+  assert.match(admin, /admin-property-card-center-row/);
   assert.match(admin, /admin-mobile-seller-meta/);
   assert.match(admin, /View Profile/);
 });

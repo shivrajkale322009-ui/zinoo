@@ -9,6 +9,8 @@ import { LAND_ZONE_OPTIONS, NA_STATUS_OPTIONS } from '../utils/projectLand';
 import { getPropertyChangeAudit } from '../utils/propertyChangeAudit';
 import { applyHighwayResult } from '../utils/highwayInfo';
 import PropertyHighlightBadge from './PropertyHighlightBadge';
+import PropertyBrandHero from './PropertyBrandHero';
+import AmenityIcon from './AmenityIcon';
 import { HIGHLIGHT_BADGE_OPTIONS, normalizeHighlightBadge } from '../utils/propertyHighlightBadge';
 
 const listOf = (v) => Array.isArray(v) ? v : typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : [];
@@ -33,7 +35,7 @@ const SUGGESTED_PLOT_AMENITIES = [
 
 // UI-only V2 delegates all Firebase persistence to the existing seller/admin pipelines.
 export default function PropertyDisplayEditor({ property, mode = 'edit', role = 'seller', sellers = [], user, onChange, onSubmit, onCancel, onReset, isDirty = false, onDirtyChange = () => {}, amenityOptions = [], autoDetectHighway = false, mediaUploading = '', mediaError = '', onMediaUpload, documentUploading = false, documentError = '', onDocumentUpload, onRemoveDocument, submitError = '' }) {
-  const [documentViewer, setDocumentViewer] = useState(null); const [auditOpen, setAuditOpen] = useState(false); const [saving, setSaving] = useState(false); const [newAmenity, setNewAmenity] = useState('');
+  const [documentViewer, setDocumentViewer] = useState(null); const [auditOpen, setAuditOpen] = useState(false); const [saving, setSaving] = useState(false); const [newAmenity, setNewAmenity] = useState(''); const [phoneValidationError, setPhoneValidationError] = useState('');
   const [heroUploading, setHeroUploading] = useState(false); const [heroPreview, setHeroPreview] = useState(null);
   const heroInputRef = useRef(null); const heroImageUploadRef = useRef(null); const imageInputRef = useRef(null); const imageSectionRef = useRef(null); const baseline = useRef(property);
   const display = useMemo(() => getPropertyDisplayModel(property), [property]); const documents = listOf(property.documents); const amenities = listOf(property.amenities); const selectedIds = normalizeAmenityIds(property.amenityIds);
@@ -47,11 +49,16 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
   const setPrice = (value) => apply({ ...property, startingPrice: value, priceFrom: value, display: updateDisplay({ pricing: { ...(property.display?.pricing || {}), startingPrice: Number(value) || 0 } }) });
   const setCashback = (value) => apply({ ...property, cashbackPerGuntha: value, cashbackAmount: value, display: updateDisplay({ cashback: { ...(property.display?.cashback || {}), amount: Number(value) || 0, enabled: Number(value) > 0 } }) });
   const setLocation = (key, value, aliases = {}) => { const next = { ...property, [key]: value, ...aliases }; const location = [next.village, next.taluka, next.locality || next.area].filter(Boolean).join(' • '); apply({ ...next, locationLabel: location, display: updateDisplay({ basic: { ...(property.display?.basic || {}), location } }) }); };
-  const setContact = (key, value, aliases = {}) => apply({ ...property, [key]: value, ...aliases, display: updateDisplay({ actions: { ...(property.display?.actions || {}), callNumber: value } }) });
+  const setContact = (key, value, aliases = {}) => {
+    const digits = String(value ?? '').replace(/\D/g, '').slice(0, 10);
+    setPhoneValidationError('');
+    apply({ ...property, [key]: digits, ...aliases, display: updateDisplay({ actions: { ...(property.display?.actions || {}), callNumber: digits } }) });
+  };
   const setCoordinates = (latitude, longitude) => apply({ ...property, latitude, longitude, mapMarkerConfirmed: true, display: updateDisplay({ map: { ...(property.display?.map || {}), latitude: Number(latitude), longitude: Number(longitude), enabled: true } }) });
   const currentHighlightBadge = normalizeHighlightBadge(property.highlightBadge);
   const setHighlightBadge = (value) => apply({ ...property, highlightBadge: value, display: updateDisplay({ highlightBadge: value }) });
   const currentAmenityIds = () => amenities.map((name, index) => selectedIds[index] || options.find((option) => option.name.toLowerCase() === name.toLowerCase())?.id || `legacy:${name}`);
+  const aboutWordCount = String(property.description || '').trim().split(/\s+/).filter(Boolean).length;
   const amenityCatalog = (ids = currentAmenityIds()) => [
     ...options,
     ...amenities.map((name, index) => ({ id: ids[index], name }))
@@ -59,7 +66,7 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
   const toggleAmenity = (option) => {
     const current = currentAmenityIds();
     const next = current.includes(option.id) ? current.filter((id) => id !== option.id) : [...current, option.id];
-    apply(withSelectedProjectAmenities(property, next, amenityCatalog()));
+            apply(withSelectedProjectAmenities(property, next, amenityCatalog()));
   };
   const addAmenity = (name) => {
     const cleaned = name.trim();
@@ -130,18 +137,28 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
     }
   };
 
-  const confirmSave = async () => { setSaving(true); try { const result = await onSubmit?.({ preventDefault() {} }); if (result !== false) { baseline.current = property; setAuditOpen(false); } } finally { setSaving(false); } };
+  const validatePhoneNumbers = () => {
+    const mobile = property.contactNumber || property.siteVisitContact || property.siteVisitContactNumber || '';
+    const whatsapp = property.whatsappNumber || '';
+    const valid = [mobile, whatsapp].every((value) => !String(value).trim() || String(value).replace(/\D/g, '').length === 10);
+    setPhoneValidationError(valid ? '' : 'Mobile and WhatsApp numbers must contain exactly 10 digits.');
+    return valid;
+  };
+  const confirmSave = async () => { if (!validatePhoneNumbers()) return; setSaving(true); try { const result = await onSubmit?.({ preventDefault() {} }); if (result !== false) { baseline.current = property; setAuditOpen(false); } } finally { setSaving(false); } };
   const field = (label, value, change, props = {}) => <label className="display-editor-field"><span>{label}{props.required && <b className="v2-required-indicator" aria-hidden="true"> *</b>}</span><input value={value ?? ''} onChange={(e) => change(e.target.value)} {...props} /></label>;
   const gallery = listOf(property.galleryImages).map(photoUrl).filter(Boolean);
-  const currentHeroUrl = display.media.heroImage || property.thumbnail || property.heroImage || gallery[0];
+  const currentHeroUrl = Array.isArray(property.media)
+    ? display.media.heroImage
+    : display.media.heroImage || property.thumbnail || property.heroImage || gallery[0];
   const hero = heroPreview || currentHeroUrl;
   const isUploadingHero = heroUploading || mediaUploading === 'cover';
 
   return <section className="property-display-editor property-display-editor-v2">
-    <header className="v2-property-header"><button type="button" className="v2-icon-button" onClick={onCancel} aria-label="Back to properties"><ArrowLeft size={19} /></button><div><strong>{property.name || (mode === 'create' ? 'New property' : 'Property')}</strong><span className="v2-status-badge">{statusText(property.status)}</span></div><div className="v2-header-actions"><button type="button" className="btn-primary" onClick={() => setAuditOpen(true)} disabled={Boolean(mediaUploading || documentUploading || isUploadingHero)}><Save size={15} /> Save Changes</button></div></header>
-    <form className="v2-property-scroll" onSubmit={(e) => { e.preventDefault(); setAuditOpen(true); }}>
+    <header className="v2-property-header"><button type="button" className="v2-icon-button" onClick={onCancel} aria-label="Back to properties"><ArrowLeft size={19} /></button><div><strong>{property.name || (mode === 'create' ? 'New property' : 'Property')}</strong><span className="v2-status-badge">{statusText(property.status)}</span></div><div className="v2-header-actions"><button type="button" className="btn-primary" onClick={() => { if (validatePhoneNumbers()) setAuditOpen(true); }} disabled={Boolean(mediaUploading || documentUploading || isUploadingHero)}><Save size={15} /> Save Changes</button></div></header>
+    <form className="v2-property-scroll" onSubmit={(e) => { e.preventDefault(); if (validatePhoneNumbers()) setAuditOpen(true); }}>
       <section className="v2-hero-editor">
-        <img src={hero || '/zinoo-home-hero.webp'} alt="Project cover" />
+        {hero ? <img src={hero} alt="Project cover" /> : <PropertyBrandHero name={display.basic.projectName} location={display.basic.location} property={property} preview />}
+        <PropertyHighlightBadge badgeType={currentHighlightBadge} isHero />
         <input ref={heroInputRef} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" disabled={Boolean(isUploadingHero)} onChange={handleHeroImageChange} />
         {isUploadingHero && (
           <div className="v2-hero-loading-overlay" role="status" aria-live="polite">
@@ -150,7 +167,7 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
           </div>
         )}
         <div className="v2-hero-overlay">
-          <span><ImageIcon size={14} /> {Math.max(gallery.length, hero ? 1 : 0)} images</span>
+          {hero ? <span><ImageIcon size={14} /> {Math.max(gallery.length, 1)} images</span> : <span>Project cover preview</span>}
           <button type="button" onClick={chooseHeroImage} disabled={Boolean(isUploadingHero)}>
             {isUploadingHero ? (
               <><Loader2 size={15} className="spin" /> Uploading…</>
@@ -160,7 +177,7 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
           </button>
         </div>
       </section>
-      <section className="v2-intro-section"><label className="v2-title-input"><span className="sr-only">Project Name</span><input value={property.name || ''} placeholder="Project Name" onChange={(e) => setName(e.target.value)} required /><b className="v2-required-indicator v2-title-required" aria-hidden="true">*</b></label><div className="v2-location-row"><div className="v2-location-field"><MapPin size={17} aria-hidden="true" />{field('Village', property.village, (v) => setLocation('village', v), { required: true })}</div>{field('Location', property.locality || property.area, (v) => setLocation('locality', v, { area: v }))}</div><div className="v2-price-row">{field('Price (₹)', property.startingPrice ?? property.priceFrom, setPrice, { type: 'number', min: 0 })}{field('Cashback Offered (₹)', property.cashbackPerGuntha ?? property.cashbackAmount, setCashback, { type: 'number', min: 0 })}</div><div className="v2-contact-row">{field('Contact number', property.contactNumber || property.siteVisitContact, (v) => setContact('contactNumber', v, { siteVisitContact: v, siteVisitContactNumber: v }), { type: 'tel' })}{field('WhatsApp number', property.whatsappNumber, (v) => setContact('whatsappNumber', v), { type: 'tel' })}</div></section>
+      <section className="v2-intro-section"><label className="v2-title-input"><span className="sr-only">Project Name</span><input value={property.name || ''} placeholder="Project Name" onChange={(e) => setName(e.target.value)} required /><b className="v2-required-indicator v2-title-required" aria-hidden="true">*</b></label><div className="v2-location-row"><div className="v2-location-field"><MapPin size={17} aria-hidden="true" />{field('Village', property.village, (v) => setLocation('village', v), { required: true })}</div>{field('Location', property.locality || property.area, (v) => setLocation('locality', v, { area: v }))}</div><div className="v2-price-row">{field('Price (₹)', property.startingPrice ?? property.priceFrom, setPrice, { type: 'number', min: 0 })}{field('Cashback Offered (₹)', property.cashbackPerGuntha ?? property.cashbackAmount, setCashback, { type: 'number', min: 0 })}</div><div className="v2-contact-row">{field('Contact number', property.contactNumber || property.siteVisitContact || property.siteVisitContactNumber, (v) => setContact('contactNumber', v, { siteVisitContact: v, siteVisitContactNumber: v }), { type: 'tel', inputMode: 'numeric', maxLength: 10, pattern: '[0-9]{10}', title: 'Enter a 10-digit mobile number' })}{field('WhatsApp number', property.whatsappNumber, (v) => setContact('whatsappNumber', v), { type: 'tel', inputMode: 'numeric', maxLength: 10, pattern: '[0-9]{10}', title: 'Enter a 10-digit WhatsApp number' })}</div>{phoneValidationError && <p className="v2-phone-validation-error" role="alert">{phoneValidationError}</p>}</section>
       <section className="v2-content-section v2-highlight-section">
         <h3>Property Highlight</h3>
         <div className="v2-highlight-card-grid" role="radiogroup" aria-label="Property Highlight selector">
@@ -243,7 +260,8 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
                     aria-pressed={isAdded}
                     onClick={() => toggleAmenity(option)}
                   >
-                    <span aria-hidden="true">{isAdded ? '✓' : '+'}</span>{option.name}
+                    <AmenityIcon name={option.name} />{option.name}
+                    {isAdded && <span aria-hidden="true">✓</span>}
                   </button>
                 );
               })}
@@ -256,6 +274,7 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
             <div className="v2-amenity-list-chips">
               {amenities.map((item, index) => (
                 <span key={`${item}-${index}`} className="amenity-chip">
+                  <AmenityIcon name={item} />
                   {item}
                   <button
                     type="button"
@@ -291,7 +310,7 @@ export default function PropertyDisplayEditor({ property, mode = 'edit', role = 
           </div>
         </div>
       </section>
-      <section className="v2-content-section"><h3>About Project (optional)</h3><label className="v2-about-input"><textarea maxLength="2000" value={property.description || ''} placeholder="Tell buyers about the project" onChange={(e) => apply({ ...property, description: e.target.value, display: updateDisplay({ basic: { ...(property.display?.basic || {}), shortDescription: e.target.value }, overview: { ...(property.display?.overview || {}), body: e.target.value } }) })} /><small>{(property.description || '').length}/2000</small></label></section>
+      {role === 'admin' && <section className="v2-content-section"><h3>About Project (optional)</h3><label className="v2-about-input"><textarea maxLength="2000" value={property.description || ''} placeholder="Tell buyers about the project" onChange={(e) => apply({ ...property, description: e.target.value, display: updateDisplay({ basic: { ...(property.display?.basic || {}), shortDescription: e.target.value }, overview: { ...(property.display?.overview || {}), body: e.target.value } }) })} /><small>{aboutWordCount} {aboutWordCount === 1 ? 'word' : 'words'} · {(property.description || '').length}/2000 characters</small></label></section>}
       <section className="v2-content-section" ref={imageSectionRef}><h3>Project Images</h3>{role === 'admin' && property.id && user ? <PropertyMediaDocumentsManager property={property} user={user} onChange={apply} showDocuments={false} onHeroImageUploadReady={setHeroImageUpload} /> : <><label className="v2-add-file"><Plus size={15} /> Add Media<input ref={imageInputRef} type="file" hidden multiple accept="image/jpeg,image/png,image/webp" disabled={Boolean(mediaUploading)} onChange={(e) => { [...(e.target.files || [])].forEach((file) => onMediaUpload?.(file, 'gallery')); e.target.value = ''; }} /></label><div className="v2-image-grid">{gallery.map((url, index) => <figure key={`${url}-${index}`}><img src={url} alt={`Project ${index + 1}`} /><button type="button" onClick={() => apply({ ...property, galleryImages: listOf(property.galleryImages).filter((_, i) => i !== index) })} aria-label="Remove image"><X size={14} /></button></figure>)}</div></>}{mediaError && <p role="alert">{mediaError}</p>}</section>
         <section className="v2-content-section v2-map-section"><h3>Location & Layout</h3>{field('Complete address', property.completeAddress, (v) => apply({ ...property, completeAddress: v, display: updateDisplay({ map: { ...(property.display?.map || {}), address: v } }) }))}<ProjectLocationPicker latitude={property.latitude ?? property.coords?.[0] ?? ''} longitude={property.longitude ?? property.coords?.[1] ?? ''} layoutPolygon={property.layoutPolygon} highwayName={property.highwayName} highwayDistance={property.highwayDistance} isHighwayTouch={property.isHighwayTouch} autoDetectHighway={autoDetectHighway} onChange={({ latitude, longitude }) => setCoordinates(latitude, longitude)} onHighwayChange={(result) => apply((current) => applyHighwayResult(current, result))} onLayoutChange={(geometry) => apply((current) => ({ ...current, ...geometry }))} /><label className="v2-map-confirmation"><input type="checkbox" checked={Boolean(property.mapMarkerConfirmed)} onChange={(event) => apply((current) => ({ ...current, mapMarkerConfirmed: event.target.checked }))} /> <span>I confirm this marker is the exact project entrance location.</span></label></section>
       {submitError && <p role="alert">{submitError}</p>}<footer className="sticky-action-bar-bottom"><button type="button" className="btn-secondary" onClick={mode === 'create' ? onReset : onCancel}>Cancel</button><button type="submit" className="btn-primary" disabled={Boolean(mediaUploading || documentUploading)}><Save size={16} /> Save Changes</button></footer>

@@ -21,20 +21,17 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         registerPlugin(DruvioNotificationsPlugin.class);
+        registerPlugin(WhatsAppLauncherPlugin.class);
+        registerPlugin(ZinooDialerPlugin.class);
         prepareNotificationIntent(getIntent());
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
-            .setAppearanceLightStatusBars(false);
-        getWindow().setNavigationBarColor(Color.rgb(1, 89, 249));
+            .setAppearanceLightStatusBars(true);
+        getWindow().setNavigationBarColor(Color.WHITE);
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
-            .setAppearanceLightNavigationBars(false);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            getWindow().setNavigationBarColor(Color.WHITE);
-            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
-                .setAppearanceLightNavigationBars(true);
-        }, 1400);
+            .setAppearanceLightNavigationBars(true);
         DruvioFcmManager.initialize(getApplicationContext());
     }
 

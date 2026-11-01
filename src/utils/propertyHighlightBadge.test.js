@@ -50,7 +50,7 @@ test('getHighlightBadgeConfig returns complete metadata for active badges', () =
   assert.equal(verified.label, 'Verified Property');
 });
 
-test('HIGHLIGHT_BADGE_OPTIONS includes all 5 options', () => {
-  assert.equal(HIGHLIGHT_BADGE_OPTIONS.length, 5);
+test('HIGHLIGHT_BADGE_OPTIONS includes all seven supported options', () => {
+  assert.deepEqual(new Set(HIGHLIGHT_BADGE_OPTIONS.map(({ id }) => id)), new Set(Object.values(HIGHLIGHT_BADGE_TYPES)));
   assert.equal(HIGHLIGHT_BADGE_OPTIONS[0].id, 'NONE');
 });

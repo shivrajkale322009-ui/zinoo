@@ -10,7 +10,8 @@ buildscript {
         // AGP 8.10.2 was never published. 8.10.1 is the latest patch release
         // in this line and is compatible with the checked-in Gradle 8.11.1 wrapper.
         classpath 'com.android.tools.build:gradle:8.10.1'
-        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.22'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.0'
+        classpath 'org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:2.3.0'
         classpath 'com.google.gms:google-services:4.4.1'
         classpath 'com.google.firebase:perf-plugin:2.0.2'
         classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.7'

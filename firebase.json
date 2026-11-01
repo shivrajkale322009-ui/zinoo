@@ -31,7 +31,10 @@
   "hosting": {
     "site": "druvio",
     "public": "dist",
-    "predeploy": ["node scripts/live-updates.mjs stage-hosting"],
+    "predeploy": [
+      "npm run build",
+      "node scripts/live-updates.mjs stage-hosting"
+    ],
     "ignore": [
       "firebase.json",
       "**/.*",
@@ -87,11 +90,23 @@
         }
       },
       {
+        "source": "/flats",
+        "destination": "/index.html"
+      },
+      {
+        "source": "/flats/**",
+        "destination": "/index.html"
+      },
+      {
         "source": "/sitemap.xml",
         "function": {
           "functionId": "publicProjectSeo",
           "region": "us-central1"
         }
+      },
+      {
+        "source": "/admin/**",
+        "destination": "/index.html"
       },
       {
         "source": "/privacy-policy",

@@ -151,9 +151,10 @@ test('readiness acknowledges a rendered screen once and retains previous working
   assert.deepEqual(f.calls.filter(([type]) => type === 'delete'), [['delete', { id: 'ancient' }]]);
 });
 
-test('Play update statuses distinguish download, restart and store-only updates', () => {
-  assert.equal(nativeUpdateState({ updateAvailability: 2, flexibleUpdateAllowed: true }), 'available');
-  assert.equal(nativeUpdateState({ updateAvailability: 2, flexibleUpdateAllowed: false }), 'store');
+test('Play update statuses require an immediate update when one is available', () => {
+  assert.equal(nativeUpdateState({ updateAvailability: 2, immediateUpdateAllowed: true, flexibleUpdateAllowed: true }), 'required');
+  assert.equal(nativeUpdateState({ updateAvailability: 2, immediateUpdateAllowed: false, flexibleUpdateAllowed: true }), 'required-store');
+  assert.equal(nativeUpdateState({ updateAvailability: 3, immediateUpdateAllowed: true }), 'required');
   assert.equal(nativeUpdateState({ installStatus: 11 }), 'downloaded');
   assert.equal(nativeUpdateState({ installStatus: 2 }), 'downloading');
   assert.equal(nativeUpdateState({ updateAvailability: 1 }), 'none');

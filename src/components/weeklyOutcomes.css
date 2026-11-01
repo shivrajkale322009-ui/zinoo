@@ -1,0 +1,376 @@
+/*
+ * Weekly Outcomes Workspace Styles
+ */
+
+.weekly-outcomes-workspace {
+  padding: var(--admin-page-gutter);
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.weekly-outcomes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.weekly-outcomes-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.weekly-outcomes-title h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--admin-text);
+}
+
+.weekly-outcomes-title p {
+  margin: 4px 0 0 0;
+  font-size: 14px;
+  color: var(--admin-text-muted);
+}
+
+.week-navigation {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-card);
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.week-navigation button {
+  flex-shrink: 0;
+}
+
+.week-range-display {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--admin-text);
+  padding: 8px 16px;
+  background: var(--admin-primary-soft);
+  border-radius: 6px;
+}
+
+.weekly-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 16px;
+  margin-bottom: 32px;
+}
+
+.summary-card {
+  padding: 20px;
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-card.completed {
+  border-color: var(--admin-success);
+  background: var(--admin-success-soft);
+}
+
+.summary-card.in-progress {
+  border-color: var(--admin-warning);
+  background: var(--admin-warning-soft);
+}
+
+.summary-card.missed {
+  border-color: var(--admin-danger);
+  background: var(--admin-danger-soft);
+}
+
+.summary-card.rate {
+  border-color: var(--admin-primary);
+  background: var(--admin-primary-soft);
+}
+
+.summary-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.015em;
+  color: var(--admin-text-muted);
+}
+
+.summary-value {
+  font-size: 32px;
+  font-weight: 700;
+  color: var(--admin-text);
+}
+
+.outcomes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.outcome-card {
+  padding: 20px;
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.outcome-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.outcome-category {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  background: var(--admin-surface-subtle);
+  border-radius: 12px;
+  color: var(--admin-text-secondary);
+}
+
+.outcome-card h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--admin-text);
+}
+
+.outcome-dates {
+  font-size: 13px;
+  color: var(--admin-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.outcome-target,
+.outcome-actual {
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.outcome-target strong,
+.outcome-actual strong {
+  color: var(--admin-text-secondary);
+}
+
+.outcome-target span,
+.outcome-actual span {
+  color: var(--admin-text);
+}
+
+.outcome-notes {
+  padding: 12px;
+  background: var(--admin-surface-subtle);
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--admin-text-secondary);
+}
+
+.outcome-notes p {
+  margin: 0;
+}
+
+.outcome-carried-forward {
+  padding: 8px 12px;
+  background: var(--admin-info-soft);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--admin-info);
+}
+
+.outcome-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--admin-border);
+  flex-wrap: wrap;
+}
+
+.outcome-actions button {
+  flex-shrink: 0;
+}
+
+.weekly-outcome-form-container {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 24px;
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: var(--admin-radius-card);
+}
+
+.weekly-outcome-form-container h2 {
+  margin: 0 0 24px 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--admin-text);
+}
+
+.weekly-outcome-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.weekly-outcome-form .form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.weekly-outcome-form .form-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--admin-text);
+}
+
+.weekly-outcome-form .form-row label span {
+  font-weight: 600;
+}
+
+.weekly-outcome-form input[type="text"],
+.weekly-outcome-form input[type="date"],
+.weekly-outcome-form select,
+.weekly-outcome-form textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--admin-border);
+  border-radius: 6px;
+  font-size: 14px;
+  font-family: inherit;
+  background: var(--admin-surface);
+  color: var(--admin-text);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.weekly-outcome-form input[type="text"]:focus,
+.weekly-outcome-form input[type="date"]:focus,
+.weekly-outcome-form select:focus,
+.weekly-outcome-form textarea:focus {
+  outline: none;
+  border-color: var(--admin-primary);
+  box-shadow: 0 0 0 3px var(--admin-primary-soft);
+}
+
+.weekly-outcome-form textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+
+.weekly-outcome-form .form-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--admin-border);
+  margin-top: 8px;
+}
+
+.badge-status-completed {
+  background: var(--admin-success-soft);
+  color: var(--admin-success);
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge-status-missed {
+  background: var(--admin-danger-soft);
+  color: var(--admin-danger);
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge-status-in-progress {
+  background: var(--admin-warning-soft);
+  color: var(--admin-warning);
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge-status-not-started {
+  background: var(--admin-surface-subtle);
+  color: var(--admin-text-muted);
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-loading-state {
+  padding: 40px;
+  text-align: center;
+  color: var(--admin-text-muted);
+  font-size: 14px;
+}
+
+@media (max-width: 768px) {
+  .weekly-outcomes-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .week-navigation {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .week-range-display {
+    margin-left: 0;
+    text-align: center;
+  }
+
+  .weekly-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .outcome-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .outcome-actions button {
+    width: 100%;
+  }
+}

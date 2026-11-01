@@ -31,10 +31,13 @@ export function createPropertyDisplayModel(project = {}) {
     order: index
   })).filter((image) => image.url);
 
-  const legacyDocuments = asArray(project.documents).map((document, index) => ({
+  // Public catalog records expose a deliberately reduced publicDocuments
+  // projection instead of the private canonical documents array. Keep that
+  // projection visible to buyers when the public record is used on Android.
+  const legacyDocuments = asArray(project.documents?.length ? project.documents : project.publicDocuments).map((document, index) => ({
     id: document.id || `legacy_document_${index}`,
     title: document.displayName || document.title || document.fileName || 'Project document',
-    verified: document.verified === true || document.status === 'verified',
+    verified: document.verified === true || document.status === 'verified' || Boolean(project.publicDocuments?.includes(document)),
     url: document.downloadURL || document.url || '',
     documentType: document.type || 'other',
     showOnDetails: document.showOnDetails !== false,

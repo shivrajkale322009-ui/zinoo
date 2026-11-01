@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getSellerApplicationGovernance, isActionableSellerApplication } from './sellerGovernance.js';
 
-const ready = (changes = {}) => ({ id: 'request-1', userId: 'user-1', status: 'pending', businessName: 'Acme Estates', businessType: 'developer', businessAddress: 'Chakan, Pune', contactPerson: 'Asha Rao', contactPhone: '9876543210', contactEmail: 'asha@example.com', description: 'Residential plotted development company.', ...changes });
+const ready = (changes = {}) => ({ id: 'request-1', userId: 'user-1', status: 'pending', businessName: 'Acme Estates', contactEmail: 'asha@example.com', ...changes });
 
 test('pending is the only actionable seller application state', () => {
   assert.equal(isActionableSellerApplication(ready()), true);
@@ -16,10 +16,10 @@ test('eligible application must satisfy actual submitted form requirements', () 
   assert.equal(governance.completeness, 100);
 });
 
-test('invalid contact data blocks approval without implying verification', () => {
-  const governance = getSellerApplicationGovernance(ready({ contactPhone: '123', contactEmail: 'bad' }));
+test('invalid contact email blocks approval without implying verification', () => {
+  const governance = getSellerApplicationGovernance(ready({ contactEmail: 'bad' }));
   assert.equal(governance.approvalEligible, false);
-  assert.deepEqual(governance.blockers.map((item) => item.id), ['contactPhone', 'contactEmail']);
+  assert.deepEqual(governance.blockers.map((item) => item.id), ['contactEmail']);
 });
 
 test('property relationship counts use canonical ownership fields and statuses', () => {

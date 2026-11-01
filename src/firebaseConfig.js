@@ -4,6 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import {
   browserPopupRedirectResolver,
   browserLocalPersistence,
+  indexedDBLocalPersistence,
   connectAuthEmulator,
   getAuth,
   initializeAuth
@@ -42,20 +43,19 @@ if (app.options.projectId !== firebaseConfig.projectId) {
   throw new Error(`Firebase project mismatch: expected ${firebaseConfig.projectId}, received ${app.options.projectId || 'missing'}.`);
 }
 
-// Initialize Auth before dependent Firebase services. localStorage keeps the
-// session durable across reloads without the IndexedDB adapter's pagehide /
-// visibility-close race during OAuth redirects.
+// Initialize Auth before dependent Firebase services. IndexedDB with localStorage
+// fallback keeps the session durable across WebView reloads and live updates.
 let authInstance;
 if (typeof window === 'undefined') {
   authInstance = getAuth(app);
 } else try {
   authInstance = initializeAuth(app, {
-    persistence: browserLocalPersistence,
+    persistence: [indexedDBLocalPersistence, browserLocalPersistence],
     popupRedirectResolver: browserPopupRedirectResolver
   });
   authTrace('Firebase Auth initialized', {
     mode: 'initializeAuth',
-    requestedPersistence: ['localStorage'],
+    requestedPersistence: ['indexedDB', 'localStorage'],
     authDomain: firebaseConfig.authDomain,
     origin: window.location.origin,
     localDevelopmentAuthDomain: isLocalDevelopmentHost
@@ -117,7 +117,7 @@ if (useEmulators) {
 }
 export let analytics = null;
 export let performance = null;
-if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+if (typeof window !== 'undefined') {
   const initializeAnalytics = async () => {
     if (!navigator.onLine) return;
     try {

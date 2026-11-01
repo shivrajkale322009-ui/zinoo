@@ -1,8 +1,8 @@
 export const LAND_ZONE_OPTIONS = [
   { value: 'agricultural', label: 'Agricultural' },
   { value: 'residential', label: 'Residential' },
-  { value: 'commercial', label: 'Commercial', upcoming: true },
-  { value: 'industrial', label: 'Industrial', upcoming: true }
+  { value: 'commercial', label: 'Commercial' },
+  { value: 'industrial', label: 'Industrial' }
 ];
 
 export const NA_STATUS_OPTIONS = [
@@ -53,9 +53,14 @@ export function matchesProjectFilters(project, filters = {}) {
   const selectedZones = Array.isArray(filters.landZones) ? filters.landZones : [];
   const selectedDiscoveryZones = Array.isArray(filters.zones) ? filters.zones : [];
   const selectedNaStatuses = Array.isArray(filters.naStatuses) ? filters.naStatuses : [];
+  const selectedBestFor = Array.isArray(filters.bestFor) ? filters.bestFor : [];
 
   if (Number.isFinite(filters.budgetMax) && startingPrice > filters.budgetMax) return false;
   if (Number.isFinite(filters.budgetMin) && startingPrice > 0 && startingPrice < filters.budgetMin) return false;
+  if (filters.transactionType && filters.transactionType !== 'all') {
+    const tx = String(project?.transactionType || 'buy').toLowerCase();
+    if (tx !== String(filters.transactionType).toLowerCase()) return false;
+  }
   if (filters.bankLoan && project?.bankLoan !== true) return false;
   if (filters.verified && project?.verified !== true && project?.isVerified !== true) return false;
   if (Number(filters.installmentMax) > 0) {
@@ -69,6 +74,10 @@ export function matchesProjectFilters(project, filters = {}) {
     if (!selectedDiscoveryZones.some((zone) => projectArea.includes(String(zone).toLowerCase()))) return false;
   }
   if (selectedNaStatuses.length && !selectedNaStatuses.includes(getProjectNaStatus(project))) return false;
+  if (selectedBestFor.length) {
+    const highlightBadge = String(project?.highlightBadge || project?.display?.highlightBadge || 'NONE').trim().toUpperCase();
+    if (!selectedBestFor.includes(highlightBadge)) return false;
+  }
   return true;
 }
 

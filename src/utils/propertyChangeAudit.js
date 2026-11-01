@@ -8,7 +8,9 @@ const BADGE_LABELS = {
   BEST_FOR_INVESTMENT: 'Best for Investment',
   BANK_LOAN_AVAILABLE: 'Bank Loan Available',
   PRIME_LOCATION: 'Prime Location',
-  VERIFIED_PROPERTY: 'Verified Property'
+  VERIFIED_PROPERTY: 'Verified Property',
+  BEST_FOR_RESIDENTIAL: 'Best for Residential Purpose',
+  BEST_FOR_RENTAL_INCOME: 'Best for Rental Income'
 };
 export const formatAuditValue = (value) => { if (value === '' || value === null || value === undefined) return 'Not set'; if (BADGE_LABELS[value]) return BADGE_LABELS[value]; if (typeof value === 'boolean') return value ? 'Yes' : 'No'; if (typeof value === 'number') return new Intl.NumberFormat('en-IN').format(value); return String(value); };
 export function getPropertyChangeAudit(original = {}, draft = {}) {

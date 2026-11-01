@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Undo2, Redo2, Check, X, ShieldAlert,
-  MapPin, Eye, Share2, Trash2,
-  Layers, CheckSquare, Square,
-  Building2, Map as MapIcon, Satellite, BadgeIndianRupee, CalendarDays, BadgeCheck
+  MapPin, Eye, Share2, Trash2, Download,
+  Building2, BadgeIndianRupee, KeyRound,
+  Search, ChevronDown
 } from 'lucide-react';
 import { loadGeometryLibrary, loadGoogleMaps } from './googleMaps';
 import { getGoogleMapsErrorMessage, googleMapsConfig, googleMapsMissingMessage } from './googleMapsConfig';
@@ -17,20 +17,29 @@ import {
 } from './projectMapService';
 import { buildProjectGeometry, normalizeProjectPolygon } from '../utils/projectGeometry';
 import { CHAKAN_MAP_POSITION } from '../utils/chakanLocation';
-import { calculateMarkerPriority, getProjectMarkerState, MAP_MARKER_ZOOM, MARKER_COLLISION_PIXELS } from './mapZoom';
+import { getProjectMarkerState } from './mapZoom';
 import { createProjectPopupElement } from './projectPopupOverlay';
 import ZoomBadge from '../components/ZoomBadge';
 import './mapScreen.css';
 import { StickyLayouts } from './stickyLayouts';
-import { createStablePropertyClusters, stableProjectKey } from './markerCollision';
+import { stableProjectKey } from './markerCollision';
 import { reconcileMarkers } from './persistentMarkers';
+import { downloadProjectsKml } from './kmlExport';
+import { createOfficeMarkerContent } from './officeMarker';
+import './officeMarker.css';
 
 const DEFAULT_CENTER = CHAKAN_MAP_POSITION;
 const DEFAULT_ZOOM = 12;
 const MAX_ZOOM = 22;
 const PROJECT_FOCUS_DURATION = 600;
-const DEFAULT_FILTERS = Object.freeze({ budgetMax: 5000000, naPlot: false, bankLoan: false, minScore: 0 });
+const DEFAULT_FILTERS = Object.freeze({ budgetMax: 5000000, naPlot: false, bankLoan: false, minScore: 0, transactionType: 'buy' });
 const pointFor = (project) => getProjectCoordinates(project);
+const officePointFor = (office) => {
+  const lat = Number(office?.latitude);
+  const lng = Number(office?.longitude);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+};
 
 const priceLabel = (value) => {
   const amount = Number(value);
@@ -51,11 +60,11 @@ function markerContent(project, state) {
   if (state.mode === 'full-label') {
     const price = document.createElement('strong');
     price.className = 'zinoo-project-marker-price';
-    price.textContent = priceLabel(project.startingPrice ?? project.priceFrom);
+    price.textContent = priceLabel(project.startingPrice ?? project.priceFrom).replace(/^₹\s*/, '');
     marker.append(price);
   } else if (state.mode === 'price-only') {
     marker.classList.add('zinoo-project-marker-price-only');
-    marker.textContent = priceLabel(project.startingPrice ?? project.priceFrom);
+    marker.textContent = priceLabel(project.startingPrice ?? project.priceFrom).replace(/^₹\s*/, '');
   } else {
     marker.classList.add('zinoo-project-marker-pin');
     marker.innerHTML = `
@@ -69,7 +78,7 @@ function markerContent(project, state) {
   const anchor = document.createElement('div');
   anchor.className = 'zinoo-project-marker-anchor';
   anchor.appendChild(marker);
-  if (state.mode !== 'pin' && state.mode !== 'cluster') {
+  if (state.mode !== 'pin') {
     const tail = document.createElement('i');
     tail.className = 'zinoo-project-marker-tail';
     tail.setAttribute('aria-hidden', 'true');
@@ -100,6 +109,7 @@ const normalizeBoundaryPath = (value) => {
 
 export default function MapScreen({
   projects = [],
+  offices = [],
   selectedProject = null,
   onSelectProject = null,
   onViewProjectDetails = null,
@@ -108,18 +118,27 @@ export default function MapScreen({
   onActiveLayoutChange = null,
   onVisibleProjectsChange = null,
   externalOverlayOpen = false,
-  onLayersOpen = null,
   onMapReady = null,
   loadVisibleProjects = true,
   filters = DEFAULT_FILTERS,
+  propertyType = 'plots',
+  flatListingsLoading = false,
+  flatListingsError = '',
   onOpenFilters = null,
-  onToggleInstallment = null,
-  showFilterCapsules = true
+  onSelectBudgetMax = null,
+  onSelectTransactionType = null,
+  onToggleTransactionType = null,
+  landZoneOptions = [],
+  onLandZoneToggle = null,
+  showFilterCapsules = true,
+  isAdmin = false
 }) {
   const mapElement = useRef(null);
+  const filterControlRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef([]);
   const markerRecordsRef = useRef(new Map());
+  const officeMarkersRef = useRef(new Map());
   const selectedMarkerRef = useRef(null);
   const projectPopupRef = useRef(null);
   const polygonRef = useRef(null);
@@ -131,30 +150,198 @@ export default function MapScreen({
   const lastVisibleBoundsKeyRef = useRef('');
   const visibleBoundsRequestRef = useRef(0);
   const focusAnimationFrameRef = useRef(null);
+  const zoomAnimationFrameRef = useRef(null);
   const popupRevealTimerRef = useRef(null);
   const pendingPopupProjectIdRef = useRef(null);
+
+  const cancelZoomAnimation = useCallback(() => {
+    if (zoomAnimationFrameRef.current !== null) {
+      window.cancelAnimationFrame(zoomAnimationFrameRef.current);
+      zoomAnimationFrameRef.current = null;
+    }
+  }, []);
+
+  const animateZoomTo = useCallback((targetZoom) => {
+    const map = mapRef.current;
+    if (!map) return;
+    cancelZoomAnimation();
+
+    const startZoom = map.getZoom() ?? DEFAULT_ZOOM;
+    const boundedTarget = Math.min(MAX_ZOOM, Math.max(11, targetZoom));
+    const duration = 240;
+    const startedAt = performance.now();
+    const animate = (now) => {
+      const progress = Math.min(1, (now - startedAt) / duration);
+      const easedProgress = progress < 0.5
+        ? 4 * progress ** 3
+        : 1 - ((-2 * progress + 2) ** 3) / 2;
+      const nextZoom = startZoom + (boundedTarget - startZoom) * easedProgress;
+      map.moveCamera({ zoom: progress === 1 ? boundedTarget : nextZoom });
+
+      if (progress < 1) {
+        zoomAnimationFrameRef.current = window.requestAnimationFrame(animate);
+      } else {
+        zoomAnimationFrameRef.current = null;
+      }
+    };
+
+    zoomAnimationFrameRef.current = window.requestAnimationFrame(animate);
+  }, [cancelZoomAnimation]);
 
   // Drawing overlays
   const draftLineRef = useRef(null);
 
   // States
   const [mapError, setMapError] = useState('');
+  const [showAdminRadius, setShowAdminRadius] = useState(false);
   const [mapStatus, setMapStatus] = useState(googleMapsConfig.isConfigured ? 'loading' : 'configuration-missing');
   // Track the actual instance so overlays reattach when Fast Refresh recreates
   // the map. A boolean stays true and cannot signal that replacement.
   const [mapReady, setMapReady] = useState(null);
-  const [mapType, setMapType] = useState('roadmap');
+  const [mapType, setMapType] = useState('satellite');
   const [zoomLevel, setZoomLevel] = useState(DEFAULT_ZOOM);
-  const [clusterChoices, setClusterChoices] = useState(null);
   const [popupProjectId, setPopupProjectId] = useState(null);
+  const autoSearchTimerRef = useRef(null);
+  const lastSearchCenterRef = useRef(null);
+  const propertyTypeRef = useRef(propertyType);
+  const [purposeDropdownOpen, setPurposeDropdownOpen] = useState(false);
+  const [purposeMenuPosition, setPurposeMenuPosition] = useState({ top: 0, left: 0 });
+  const [budgetDropdownOpen, setBudgetDropdownOpen] = useState(false);
+  const [budgetMenuPosition, setBudgetMenuPosition] = useState({ top: 0, left: 0 });
+  const [zoneDropdownOpen, setZoneDropdownOpen] = useState(false);
+  const [zoneMenuPosition, setZoneMenuPosition] = useState({ top: 0, left: 0 });
+  const purposeButtonRef = useRef(null);
+  const budgetButtonRef = useRef(null);
+  const zoneButtonRef = useRef(null);
+
+  const togglePurposeMenu = useCallback((e) => {
+    e.stopPropagation();
+    setZoneDropdownOpen(false);
+    setBudgetDropdownOpen(false);
+    if (purposeDropdownOpen) {
+      setPurposeDropdownOpen(false);
+      return;
+    }
+    const button = purposeButtonRef.current;
+    if (button) {
+      const rect = button.getBoundingClientRect();
+      setPurposeMenuPosition({
+        top: Math.round(rect.bottom + 6),
+        left: Math.round(Math.max(12, Math.min(rect.left, window.innerWidth - 180)))
+      });
+    }
+    setPurposeDropdownOpen(true);
+  }, [purposeDropdownOpen]);
+
+  const toggleBudgetMenu = useCallback((e) => {
+    e.stopPropagation();
+    setPurposeDropdownOpen(false);
+    setZoneDropdownOpen(false);
+    if (budgetDropdownOpen) {
+      setBudgetDropdownOpen(false);
+      return;
+    }
+    const button = budgetButtonRef.current;
+    if (button) {
+      const rect = button.getBoundingClientRect();
+      setBudgetMenuPosition({
+        top: Math.round(rect.bottom + 6),
+        left: Math.round(Math.max(12, Math.min(rect.left, window.innerWidth - 272)))
+      });
+    }
+    setBudgetDropdownOpen(true);
+  }, [budgetDropdownOpen]);
+
+  const toggleZoneMenu = useCallback((e) => {
+    e.stopPropagation();
+    setPurposeDropdownOpen(false);
+    setBudgetDropdownOpen(false);
+    if (zoneDropdownOpen) {
+      setZoneDropdownOpen(false);
+      return;
+    }
+    const button = zoneButtonRef.current;
+    if (button) {
+      const rect = button.getBoundingClientRect();
+      setZoneMenuPosition({
+        top: Math.round(rect.bottom + 6),
+        left: Math.round(Math.max(12, Math.min(rect.left, window.innerWidth - 248)))
+      });
+    }
+    setZoneDropdownOpen(true);
+  }, [zoneDropdownOpen]);
+
+  useEffect(() => {
+    if (!budgetDropdownOpen) return undefined;
+    const handleOutside = (e) => {
+      if (!e.target.closest('.map-mobile-budget-dropdown-portal') && !e.target.closest('.map-mobile-budget-trigger')) {
+        setBudgetDropdownOpen(false);
+      }
+    };
+    const handleScroll = () => setBudgetDropdownOpen(false);
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [budgetDropdownOpen]);
+
+  useEffect(() => {
+    if (!purposeDropdownOpen) return undefined;
+    const handleOutside = (e) => {
+      if (!e.target.closest('.map-mobile-purpose-dropdown-portal') && !e.target.closest('.map-mobile-purpose-trigger')) {
+        setPurposeDropdownOpen(false);
+      }
+    };
+    const handleScroll = () => setPurposeDropdownOpen(false);
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [purposeDropdownOpen]);
+
+  useEffect(() => {
+    if (!zoneDropdownOpen) return undefined;
+    const handleOutside = (e) => {
+      if (!e.target.closest('.map-mobile-zone-dropdown-portal') && !e.target.closest('.map-mobile-zone-trigger')) {
+        setZoneDropdownOpen(false);
+      }
+    };
+    const handleScroll = () => setZoneDropdownOpen(false);
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('scroll', handleScroll, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [zoneDropdownOpen]);
+  useLayoutEffect(() => {
+    if (!showFilterCapsules || !filterControlRef.current) return undefined;
+    const filterRow = filterControlRef.current;
+    filterRow.scrollLeft = 0;
+    const frame = window.requestAnimationFrame(() => {
+      if (filterControlRef.current === filterRow) filterRow.scrollLeft = 0;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [showFilterCapsules, propertyType]);
+
+  useEffect(() => {
+    propertyTypeRef.current = propertyType;
+  }, [propertyType]);
+
   // Layer toggles
-  const [showLayers, setShowLayers] = useState(false);
   const [layerVisibility, setLayerVisibility] = useState({
     markers: true,
     layouts: true,
     roads: true,
     villageBoundaries: false
   });
+  useEffect(() => {
+    if (propertyType !== 'plots') setLayerVisibility((current) => ({ ...current, markers: true }));
+  }, [propertyType]);
 
   const selectProjectFromMarker = useCallback((project) => {
     if (popupRevealTimerRef.current) clearTimeout(popupRevealTimerRef.current);
@@ -235,66 +422,32 @@ export default function MapScreen({
   projectCountRef.current = projects.length;
 
   const markerStates = useMemo(() => {
-    const map = mapRef.current;
     const states = new Map();
-    if (!map || !mapReady) return states;
     const zoom = Number(zoomLevel) || 0;
-    const projection = map.getProjection();
-    if (!projection) return states;
-    const center = map.getCenter();
-    if (!center) return states;
-    const scale = 2 ** zoom;
-    const worldCenter = projection.fromLatLngToPoint(center);
-    const mapSize = map.getDiv();
-    const isMobileMap = mapSize.clientWidth < 768;
-    const collisionWidth = isMobileMap ? MARKER_COLLISION_PIXELS.MOBILE_LABEL_WIDTH : MARKER_COLLISION_PIXELS.LABEL_WIDTH;
-    const collisionHeight = isMobileMap ? MARKER_COLLISION_PIXELS.MOBILE_LABEL_HEIGHT : MARKER_COLLISION_PIXELS.LABEL_HEIGHT;
-    const visible = projects
+    projects
       .filter((project) => isProjectPublishable(project) && pointFor(project))
-      .map((project) => {
-        const position = pointFor(project);
-        const world = projection.fromLatLngToPoint(new window.google.maps.LatLng(position));
-        return {
-          project,
-          x: (world.x - worldCenter.x) * scale + mapSize.clientWidth / 2,
-          y: (world.y - worldCenter.y) * scale + mapSize.clientHeight / 2,
-          priority: calculateMarkerPriority(project, { isSelected: project.id === selectedProject?.id })
-        };
-      })
-      .sort((left, right) => right.priority - left.priority || String(left.project.id).localeCompare(String(right.project.id)));
-    const acceptedLabels = [];
-    visible.forEach((entry) => {
-      const collision = acceptedLabels.some((accepted) => Math.abs(accepted.x - entry.x) < collisionWidth && Math.abs(accepted.y - entry.y) < collisionHeight);
-      const selected = entry.project.id === selectedProject?.id;
-      const state = getProjectMarkerState({
+      .forEach((project) => states.set(project.id, getProjectMarkerState({
         zoom,
-        project: entry.project,
-        selectedProjectId: selectedProject?.id,
-        collisionGroup: collision && !selected,
-        visibleRank: collision ? 1 : 0
-      });
-      states.set(entry.project.id, state);
-      if (state.mode === 'full-label') acceptedLabels.push(entry);
-    });
+        project,
+        selectedProjectId: selectedProject?.id
+      })));
     return states;
-  }, [projects, selectedProject?.id, mapReady, zoomLevel]);
+  }, [projects, selectedProject?.id, zoomLevel]);
 
   // Keep one Zinoo basemap and expose only useful discovery overlays.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    // Set Roads visibility
-    const hideRoadsStyle = [
-      { featureType: "road", elementType: "geometry", stylers: [{ visibility: "off" }] },
-      { featureType: "road", elementType: "labels", stylers: [{ visibility: "off" }] }
-    ];
-    map.setOptions({ styles: layerVisibility.roads ? [] : hideRoadsStyle });
+    // Set Roads visibility only when mapId is not configured (cloud console controls styles with mapId)
+    if (!googleMapsConfig.mapId) {
+      const hideRoadsStyle = [
+        { featureType: "road", elementType: "geometry", stylers: [{ visibility: "off" }] },
+        { featureType: "road", elementType: "labels", stylers: [{ visibility: "off" }] }
+      ];
+      map.setOptions({ styles: layerVisibility.roads ? [] : hideRoadsStyle });
+    }
   }, [layerVisibility.roads]);
-
-  useEffect(() => {
-    if (externalOverlayOpen || selectedProject) setShowLayers(false);
-  }, [externalOverlayOpen, selectedProject]);
 
   // Render only verified boundary coordinates stored with project data.
   useEffect(() => {
@@ -450,7 +603,7 @@ export default function MapScreen({
     if (mapReady && window.google?.maps?.Polygon) {
       stickyLayoutsRef.current ||= new StickyLayouts((options) => new window.google.maps.Polygon(options));
       if (!editingLayout) stickyLayoutsRef.current.remember(selectedProject?.id, path);
-      stickyLayoutsRef.current.show(mapRef.current, layerVisibility.layouts, selectedProject?.id);
+      stickyLayoutsRef.current.show(mapRef.current, propertyTypeRef.current === 'plots' && layerVisibility.layouts, selectedProject?.id);
     }
     if (path.length >= 3) {
       drawPolygon(path, editingLayout, editingLayout ? activeLayout?.color : '#2563eb');
@@ -465,12 +618,12 @@ export default function MapScreen({
   // Keep the selected layout attached across every zoom/idle cycle.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !layerVisibility.layouts || !polygonRef.current) return undefined;
+    if (propertyType !== 'plots' || !map || !layerVisibility.layouts || !polygonRef.current) return undefined;
     const keepSelectedLayoutVisible = () => polygonRef.current?.setMap(map);
     keepSelectedLayoutVisible();
     const idleListener = map.addListener('idle', keepSelectedLayoutVisible);
     return () => idleListener.remove();
-  }, [layerVisibility.layouts, mapReady, selectedProject?.id]);
+  }, [layerVisibility.layouts, mapReady, propertyType, selectedProject?.id]);
 
   // Keep published project layouts visible as persistent map context. The
   // selected layout is rendered separately above this secondary layer.
@@ -478,9 +631,13 @@ export default function MapScreen({
     const map = mapRef.current;
     nearbyPolygonRefs.current.forEach((polygon) => polygon.setMap(null));
     nearbyPolygonRefs.current = [];
-    if (!map || !mapReady || !layerVisibility.layouts) return;
-    // Marker clustering is presentation-only; it must never determine whether
-    // a project's saved layout is attached to the map.
+    if (!map || !mapReady) return;
+    if (propertyType !== 'plots' || !layerVisibility.layouts) {
+      stickyLayoutsRef.current?.show(map, false, selectedProject?.id);
+      return;
+    }
+    // Individual markers never determine whether a project's saved layout is
+    // attached to the map.
     stickyLayoutsRef.current?.show(map, true, selectedProject?.id);
     nearbyPolygonRefs.current = projects
       .filter((project) => project.id !== selectedProject?.id && !stickyLayoutsRef.current?.has(project.id) && isProjectPublishable(project))
@@ -504,7 +661,7 @@ export default function MapScreen({
       nearbyPolygonRefs.current.forEach((polygon) => polygon.setMap(null));
       nearbyPolygonRefs.current = [];
     };
-  }, [layerVisibility.layouts, mapReady, projects, selectedProject]);
+  }, [layerVisibility.layouts, mapReady, projects, propertyType, selectedProject]);
 
   // Listen to the custom sidebar layout-adding event
   useEffect(() => {
@@ -540,7 +697,10 @@ export default function MapScreen({
     let resizeObserver;
     let tilesLoadedListener;
     let idleListener;
+    let dragListener;
+    let boundsChangedListener;
     let captureAuthCamera;
+    let zoomInteractionCleanup;
 
     if (!googleMapsConfig.isConfigured) {
       setMapStatus('configuration-missing');
@@ -571,7 +731,8 @@ export default function MapScreen({
           minZoom: 11,
           maxZoom: MAX_ZOOM,
           mapId: import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || 'DEMO_MAP_ID',
-          mapTypeId: window.google.maps.MapTypeId.ROADMAP,
+          renderingType: window.google.maps.RenderingType.VECTOR,
+          mapTypeId: window.google.maps.MapTypeId.HYBRID,
           disableDefaultUI: true,
           mapTypeControl: false,
           scaleControl: true,
@@ -584,10 +745,18 @@ export default function MapScreen({
         });
 
         mapRef.current = map;
-        map.setMapTypeId(window.google.maps.MapTypeId.ROADMAP);
+        container.addEventListener('wheel', cancelZoomAnimation, { passive: true });
+        container.addEventListener('touchstart', cancelZoomAnimation, { passive: true });
+        container.addEventListener('pointerdown', cancelZoomAnimation);
+        zoomInteractionCleanup = () => {
+          container.removeEventListener('wheel', cancelZoomAnimation);
+          container.removeEventListener('touchstart', cancelZoomAnimation);
+          container.removeEventListener('pointerdown', cancelZoomAnimation);
+        };
+        map.setMapTypeId(window.google.maps.MapTypeId.HYBRID);
         const settleZoomState = () => {
-          const zoom = map.getZoom() ?? DEFAULT_ZOOM;
-          setZoomLevel(zoom);
+          const rawZoom = map.getZoom();
+          setZoomLevel(Number.isFinite(rawZoom) ? rawZoom : DEFAULT_ZOOM);
         };
         settleZoomState();
 
@@ -600,12 +769,40 @@ export default function MapScreen({
             zoom: map.getZoom() ?? DEFAULT_ZOOM
           }));
         };
-        window.addEventListener('zinoo:capture-map-auth-context', captureAuthCamera);
+        const triggerAutoSearch = () => {
+          if (autoSearchTimerRef.current) {
+            clearTimeout(autoSearchTimerRef.current);
+          }
+          autoSearchTimerRef.current = window.setTimeout(() => {
+            if (disposed) return;
+            const currentCenter = map.getCenter();
+            if (currentCenter) {
+              lastSearchCenterRef.current = { lat: currentCenter.lat(), lng: currentCenter.lng() };
+            }
+            handleBoundsIdleRef.current?.();
+            autoSearchTimerRef.current = null;
+          }, 500);
+        };
+
+        boundsChangedListener = map.addListener('bounds_changed', () => {
+          if (zoomAnimationFrameRef.current !== null) return;
+          triggerAutoSearch();
+        });
+
+        dragListener = map.addListener('dragend', () => {
+          triggerAutoSearch();
+        });
+
         idleListener = map.addListener('idle', () => {
-          // Let Google Maps own the active pinch/pan animation. React state and
-          // marker work are updated only after the camera has settled.
+          if (zoomAnimationFrameRef.current !== null) return;
           settleZoomState();
-          handleBoundsIdleRef.current?.();
+          const center = map.getCenter();
+          if (center && !lastSearchCenterRef.current) {
+            lastSearchCenterRef.current = { lat: center.lat(), lng: center.lng() };
+            handleBoundsIdleRef.current?.();
+            return;
+          }
+          triggerAutoSearch();
         });
 
         const resizeMap = () => {
@@ -617,7 +814,14 @@ export default function MapScreen({
 
         setMapReady(map);
         setMapStatus('ready');
-        onMapReadyRef.current?.();
+
+        // Await tilesloaded to eliminate grey tile flash before signalling interactive readiness
+        tilesLoadedListener = window.google.maps.event.addListenerOnce(map, 'tilesloaded', () => {
+          onMapReadyRef.current?.();
+        });
+        window.setTimeout(() => {
+          onMapReadyRef.current?.();
+        }, 1200);
       } catch (error) {
         console.error('[Zinoo Maps] Buyer map initialization failed', {
           code: error?.code,
@@ -640,15 +844,24 @@ export default function MapScreen({
 
     return () => {
       disposed = true;
+      cancelZoomAnimation();
+      zoomInteractionCleanup?.();
       resizeObserver?.disconnect();
       tilesLoadedListener?.remove();
       idleListener?.remove();
+      dragListener?.remove();
+      boundsChangedListener?.remove();
+      if (autoSearchTimerRef.current) {
+        clearTimeout(autoSearchTimerRef.current);
+        autoSearchTimerRef.current = null;
+      }
       if (captureAuthCamera) window.removeEventListener('zinoo:capture-map-auth-context', captureAuthCamera);
-      // Clusters are AdvancedMarkerElements stored in markersRef; there is no
-      // MarkerClusterer instance in this component.
+      // Detach project markers before cleaning up the map instance.
       markersRef.current.forEach((marker) => { marker.map = null; });
       markersRef.current = [];
       markerRecordsRef.current.clear();
+      officeMarkersRef.current.forEach((marker) => { marker.map = null; });
+      officeMarkersRef.current.clear();
       selectedMarkerRef.current && (selectedMarkerRef.current.map = null);
       projectPopupRef.current?.setMap(null);
       polygonRef.current?.setMap(null);
@@ -657,7 +870,24 @@ export default function MapScreen({
       nearbyPolygonRefs.current = [];
       villageBoundaryRefs.current.forEach((polygon) => polygon.setMap(null));
     };
-  }, []);
+  }, [cancelZoomAnimation]);
+
+  useEffect(() => {
+    if (!mapReady || !window.google?.maps?.Circle) return undefined;
+    const circle = new window.google.maps.Circle({
+      map: showAdminRadius ? mapReady : null,
+      center: DEFAULT_CENTER,
+      radius: 10000,
+      strokeColor: '#2563eb',
+      strokeOpacity: 0.85,
+      strokeWeight: 2,
+      fillColor: '#3b82f6',
+      fillOpacity: 0.08,
+      clickable: false,
+      zIndex: 1
+    });
+    return () => circle.setMap(null);
+  }, [mapReady, showAdminRadius]);
 
   useEffect(() => {
     const focusProject = (event) => {
@@ -735,85 +965,53 @@ export default function MapScreen({
     return () => window.removeEventListener('flinok-view-project-layout', viewLayout);
   }, [activeLayout, selectedProject]);
 
-  const [markerFootprints, setMarkerFootprints] = useState(new Map());
   const [cameraRevision, setCameraRevision] = useState(0);
   useEffect(() => {
     if (!mapReady) return;
-    const listener = mapReady.addListener('idle', () => setCameraRevision((value) => value + 1));
+    const listener = mapReady.addListener('idle', () => {
+      if (zoomAnimationFrameRef.current !== null) return;
+      setCameraRevision((value) => value + 1);
+    });
     return () => listener.remove();
   }, [mapReady]);
-  useEffect(() => {
-    if (!mapReady) return;
-    const host = document.createElement('div');
-    host.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;left:-10000px;top:0';
-    mapElement.current.append(host);
-    const footprints = new Map();
-    try {
-      const measured = projects.map((project) => {
-        const content = markerContent(project, getProjectMarkerState({ zoom: zoomLevel, project }));
-        const row = document.createElement('div');
-        row.style.width = 'max-content';
-        row.append(content);
-        host.append(row);
-        return { project, content };
-      });
-      // Batch DOM writes before reads to avoid one forced layout per property.
-      for (const { project, content } of measured) {
-        const box = content.getBoundingClientRect();
-        footprints.set(project.id, { width: Math.max(44, box.width), height: Math.max(44, box.height) });
-      }
-    } finally { host.remove(); }
-    setMarkerFootprints(footprints);
-  }, [projects, zoomLevel, mapReady]);
-  const propertyClusters = useMemo(() => createStablePropertyClusters(
-    projects.filter((project) => isProjectPublishable(project) && pointFor(project))
-      .map((project) => ({ project, position: pointFor(project), ...markerFootprints.get(project.id) })), zoomLevel
-  ), [projects, zoomLevel, markerFootprints]);
-  const renderedClusters = useMemo(() => {
+  const projectMarkers = useMemo(() => (
+    projects
+      .filter((project) => isProjectPublishable(project) && pointFor(project))
+      .map((project) => ({ project, position: pointFor(project) }))
+  ), [projects]);
+  const renderedMarkers = useMemo(() => {
     const bounds = mapReady?.getBounds();
-    if (!bounds) return propertyClusters;
+    if (!bounds) return projectMarkers;
     const ne = bounds.getNorthEast(), sw = bounds.getSouthWest();
     const latPad = (ne.lat() - sw.lat()) * 0.2, lngPad = (ne.lng() - sw.lng()) * 0.2;
-    return propertyClusters.filter(({ position }) => position.lat >= sw.lat() - latPad && position.lat <= ne.lat() + latPad
+    return projectMarkers.filter(({ position }) => position.lat >= sw.lat() - latPad && position.lat <= ne.lat() + latPad
       && position.lng >= sw.lng() - lngPad && position.lng <= ne.lng() + lngPad);
-  }, [propertyClusters, mapReady, cameraRevision]);
+  }, [projectMarkers, mapReady, cameraRevision]);
 
-  // Group all supplied properties, not just the viewport. Selection does not
-  // change membership or anchors; its individual marker is rendered above.
+  useEffect(() => {
+    if (propertyType === 'plots' || !mapReady || !projects.length) return;
+    const positions = projects.map(pointFor).filter(Boolean);
+    if (!positions.length) return;
+    if (positions.length === 1) {
+      mapReady.setCenter(positions[0]);
+      mapReady.setZoom(Math.max(mapReady.getZoom() || DEFAULT_ZOOM, 14));
+      return;
+    }
+    const bounds = new window.google.maps.LatLngBounds();
+    positions.forEach((position) => bounds.extend(position));
+    mapReady.fitBounds(bounds, 64);
+  }, [propertyType, projects, mapReady]);
+
+  // Render every property independently, including properties at the same location.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !window.google?.maps || !mapReady) return;
 
     const collisionBehavior = window.google.maps.CollisionBehavior?.REQUIRED;
-    const descriptors = (layerVisibility.markers ? renderedClusters : []).flatMap((group) => {
-        if (group.kind === 'cluster') {
-          const content = document.createElement('div');
-          content.className = 'zinoo-property-cluster-marker';
-          content.textContent = String(group.entries.length);
-          const options = {
-            position: group.position,
-            title: `${group.entries.length} properties. Zoom in to explore`,
-            content, anchorLeft: '-50%', anchorTop: '-50%',
-            gmpClickable: true, zIndex: 1000,
-            ...(collisionBehavior ? { collisionBehavior } : {})
-          };
-          return [{
-            key: `cluster:${JSON.stringify(group.entries.map(({ project }) => stableProjectKey(project)).sort())}`,
-            options,
-            onClick: () => {
-              const bounds = new window.google.maps.LatLngBounds();
-              group.entries.forEach(({ position }) => bounds.extend(position));
-              const first = group.entries[0].position;
-              const coLocated = group.entries.every(({ position }) => Math.abs(position.lat - first.lat) < 0.000001 && Math.abs(position.lng - first.lng) < 0.000001);
-              if (coLocated || (map.getZoom() ?? DEFAULT_ZOOM) >= MAX_ZOOM - 0.5) setClusterChoices(group.entries.map(({ project }) => project));
-              else map.fitBounds(bounds, 80);
-            }
-          }];
-        }
-        const { project } = group.entries[0];
+    const descriptors = (layerVisibility.markers ? renderedMarkers : []).flatMap(({ project, position }) => {
         if (project.id === selectedProject?.id) return [];
-        const position = pointFor(project);
         const state = markerStates.get(project.id) || getProjectMarkerState({ zoom: zoomLevel, project, selectedProjectId: selectedProject?.id });
+        const contentKey = `${project.id}:${state.mode}:${state.selectedStyle ? 1 : 0}:${state.zIndex}:${project.startingPrice ?? project.priceFrom}`;
         const options = {
           position,
           title: project.name,
@@ -825,12 +1023,59 @@ export default function MapScreen({
           zIndex: state.zIndex,
           ...(collisionBehavior ? { collisionBehavior } : {})
         };
-        return [{ key: `project:${stableProjectKey(project)}`, options, onClick: () => selectProjectFromMarker(project) }];
+        return [{
+          key: `project:${stableProjectKey(project)}`,
+          contentKey,
+          options,
+          onClick: () => selectProjectFromMarker(project)
+        }];
     });
     markerRecordsRef.current = reconcileMarkers(markerRecordsRef.current, descriptors, map,
       (options) => new window.google.maps.marker.AdvancedMarkerElement(options));
     markersRef.current = [...markerRecordsRef.current.values()].map(({ marker }) => marker);
-  }, [renderedClusters, mapReady, selectProjectFromMarker, layerVisibility.markers, zoomLevel, markerStates, selectedProject?.id]);
+  }, [renderedMarkers, mapReady, selectProjectFromMarker, layerVisibility.markers, zoomLevel, markerStates, selectedProject?.id]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const AdvancedMarkerElement = window.google?.maps?.marker?.AdvancedMarkerElement;
+    if (!map || !mapReady || !AdvancedMarkerElement) return;
+
+    const liveOfficeIds = new Set();
+    offices.forEach((office, index) => {
+      const position = officePointFor(office);
+      if (!position) return;
+      const officeId = String(office.id || `${position.lat}:${position.lng}:${index}`);
+      const title = office.address ? `Office location: ${office.address}` : 'Office location';
+      liveOfficeIds.add(officeId);
+
+      let marker = officeMarkersRef.current.get(officeId);
+      if (!marker) {
+        const collisionBehavior = window.google.maps.CollisionBehavior?.REQUIRED;
+        marker = new AdvancedMarkerElement({
+          map,
+          position,
+          title,
+          content: createOfficeMarkerContent(),
+          anchorLeft: '-50%',
+          anchorTop: '-100%',
+          gmpClickable: false,
+          zIndex: 1001,
+          ...(collisionBehavior ? { collisionBehavior } : {})
+        });
+        officeMarkersRef.current.set(officeId, marker);
+      } else {
+        marker.map = map;
+        marker.position = position;
+        marker.title = title;
+      }
+    });
+
+    officeMarkersRef.current.forEach((marker, officeId) => {
+      if (liveOfficeIds.has(officeId)) return;
+      marker.map = null;
+      officeMarkersRef.current.delete(officeId);
+    });
+  }, [offices, mapReady]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1066,17 +1311,6 @@ export default function MapScreen({
       {/* MAP CANVAS */}
       <div ref={mapElement} className="zinoo-google-map" />
       <ZoomBadge zoom={zoomLevel} />
-      <div className="map-zoom-controls" role="group" aria-label="Map zoom controls">
-        <button type="button" aria-label="Zoom in" disabled={!mapReady || zoomLevel >= MAX_ZOOM} onClick={() => mapReady.setZoom(Math.min(MAX_ZOOM, (mapReady.getZoom() ?? zoomLevel) + 1))}>+</button>
-        <button type="button" aria-label="Zoom out" disabled={!mapReady || zoomLevel <= 11} onClick={() => mapReady.setZoom(Math.max(11, (mapReady.getZoom() ?? zoomLevel) - 1))}>−</button>
-        <button type="button" disabled={!mapReady} onClick={() => { setClusterChoices(null); mapReady.moveCamera({ center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM }); }}>Reset view</button>
-      </div>
-      {clusterChoices && (
-        <section className="map-property-chooser" aria-label="Properties at this location" onKeyDown={(event) => { if (event.key === 'Escape') setClusterChoices(null); }}>
-          <header><strong>Choose a property</strong><button type="button" autoFocus aria-label="Close property chooser" onClick={() => setClusterChoices(null)}>×</button></header>
-          <div>{clusterChoices.map((project) => <button type="button" key={project.id} onClick={() => { setClusterChoices(null); selectProjectFromMarker(project); }}><strong>{project.name || 'Project'}</strong><span>{priceLabel(project.startingPrice ?? project.priceFrom)}</span></button>)}</div>
-        </section>
-      )}
       {mapStatus !== 'ready' && mapStatus !== 'loading' && (
         <div className="map-availability-state" role="alert">
           <MapPin size={24} />
@@ -1086,92 +1320,231 @@ export default function MapScreen({
 
       {/* FLOATING GLASSMORPHISM CONTROLS */}
       <div className="map-floating-overlay-container">
-
-        {showFilterCapsules && <div className="map-mobile-filter-control">
+        {showFilterCapsules && <div ref={filterControlRef} className="map-mobile-filter-control">
           <button
             type="button"
-            className={`map-mobile-filter-capsule ${filters.budgetMin !== DEFAULT_FILTERS.budgetMin || filters.budgetMax !== DEFAULT_FILTERS.budgetMax ? 'active' : ''}`}
+            className={`map-mobile-filter-capsule map-mobile-filter-property-type ${propertyType !== 'plots' ? 'active' : ''}`}
             onClick={onOpenFilters}
             aria-haspopup="dialog"
+            aria-label={`Property type: ${propertyType === 'flats' ? 'Flats' : propertyType === 'all' ? 'Show all' : 'Plots'}`}
+          >
+            <Building2 size={16} />
+            <span>{propertyType === 'flats' ? 'Flats' : propertyType === 'all' ? 'Show all' : 'Plots'}</span>
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          <button
+            ref={budgetButtonRef}
+            type="button"
+            className={`map-mobile-filter-capsule map-mobile-budget-trigger ${(budgetDropdownOpen || filters.budgetMax !== DEFAULT_FILTERS.budgetMax) ? 'active' : ''}`}
+            onClick={toggleBudgetMenu}
+            aria-expanded={budgetDropdownOpen}
             aria-label="Filter by budget"
           >
             <BadgeIndianRupee size={16} />
             <span>Budget</span>
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
           <button
+            ref={zoneButtonRef}
             type="button"
-            className={`map-mobile-filter-capsule ${filters.landZones?.length || filters.zones?.length ? 'active' : ''}`}
-            onClick={onOpenFilters}
-            aria-haspopup="dialog"
+            className={`map-mobile-filter-capsule map-mobile-zone-trigger ${(zoneDropdownOpen || filters.landZones?.length || filters.zones?.length) ? 'active' : ''}`}
+            onClick={toggleZoneMenu}
+            aria-haspopup="listbox"
+            aria-expanded={zoneDropdownOpen}
             aria-label="Filter by zone"
           >
             <MapPin size={16} />
             <span>Zone</span>
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
           <button
+            ref={purposeButtonRef}
             type="button"
-            className={`map-mobile-filter-capsule ${filters.naStatuses?.length ? 'active' : ''}`}
-            onClick={onOpenFilters}
-            aria-haspopup="dialog"
-            aria-label="Filter by NA status"
+            className={`map-mobile-filter-capsule map-mobile-purpose-trigger ${(purposeDropdownOpen || (filters.transactionType && filters.transactionType !== 'buy')) ? 'active' : ''}`}
+            onClick={togglePurposeMenu}
+            aria-haspopup="listbox"
+            aria-expanded={purposeDropdownOpen}
+            aria-label={`Filter by purpose: ${filters.transactionType === 'rent' ? 'Rent' : filters.transactionType === 'all' ? 'All' : 'Buy'}`}
           >
-            <BadgeCheck size={16} />
-            <span>NA Status</span>
-          </button>
-          <button
-            type="button"
-            className={`map-mobile-filter-capsule ${filters.installmentMax ? 'active' : ''}`}
-            onClick={onToggleInstallment}
-            aria-pressed={Boolean(filters.installmentMax)}
-          >
-            <CalendarDays size={16} />
-            <span>Installment</span>
+            <KeyRound size={16} />
+            <span>{filters.transactionType === 'rent' ? 'Rent' : filters.transactionType === 'all' ? 'All' : 'Buy'}</span>
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
         </div>}
 
-        {!externalOverlayOpen && <div className="map-top-right-controls">
-          <button className={`floating-circle-btn map-layers-control ${showLayers ? 'active' : ''}`} onClick={() => { const nextOpen = !showLayers; setShowLayers(nextOpen); if (nextOpen) onLayersOpen?.(); }} title="Map layers" aria-label="Map layers"><Layers size={19} /><span className="map-layers-glow" aria-hidden="true" /></button>
-          <button
-            type="button"
-            className={`map-satellite-preview ${mapType === 'satellite' ? 'active' : ''}`}
-            onClick={() => changeMapType(mapType === 'satellite' ? 'roadmap' : 'satellite')}
-            disabled={!mapReady}
-            title={mapType === 'satellite' ? 'Switch to normal map' : 'Switch to satellite map'}
-            aria-label={mapType === 'satellite' ? 'Switch to normal map' : 'Switch to satellite map'}
+        {zoneDropdownOpen && (
+          <div
+            className="map-mobile-zone-dropdown-portal"
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label="Filter by land zone"
+            style={{
+              position: 'fixed',
+              top: `${zoneMenuPosition.top}px`,
+              left: `${zoneMenuPosition.left}px`,
+              zIndex: 9999
+            }}
           >
-            <img src={mapType === 'satellite' ? '/maps/normal-preview.svg' : '/maps/chakan-map.webp'} alt="" draggable="false" />
-            <span>{mapType === 'satellite' ? 'Normal' : 'Satellite'}</span>
-          </button>
-        </div>}
-
-        {/* FLOATING LAYERS POPDOWN */}
-        {showLayers && (
-          <div className="floating-layers-popdown">
-            <div className="layers-header">
-              <div><h4>Layers</h4></div>
-              <button onClick={() => setShowLayers(false)} className="close-panel-btn" aria-label="Close layers"><X size={16} /></button>
-            </div>
-
-            <div className="layers-body">
-              <span className="layers-section-title">Map style</span>
-              <div className="map-style-options" role="group" aria-label="Map style">
-                <button type="button" className={mapType === 'satellite' ? 'active' : ''} onClick={() => changeMapType('satellite')} aria-pressed={mapType === 'satellite'}><Satellite size={17} /><span>Satellite</span></button>
-                <button type="button" className={mapType === 'roadmap' ? 'active' : ''} onClick={() => changeMapType('roadmap')} aria-pressed={mapType === 'roadmap'}><MapIcon size={17} /><span>Normal</span></button>
-              </div>
-              <span className="layers-section-title">Project overlays</span>
-              <div className="gis-toggles">
-                {[
-                  { key: 'markers', label: 'Project markers', description: 'Active projects on the map', icon: MapPin },
-                  { key: 'layouts', label: 'Project layouts', description: 'Plot and phase outlines', icon: Building2 }
-                ].map(({ key, label, description, icon: Icon }) => (
-                  <button key={key} type="button" className="layer-toggle-row" role="switch" aria-checked={layerVisibility[key]} onClick={() => setLayerVisibility({ ...layerVisibility, [key]: !layerVisibility[key] })}>
-                    <Icon size={18} /><span><strong>{label}</strong><small>{description}</small></span><i className={layerVisibility[key] ? 'on' : ''} />
-                  </button>
-                ))}
-              </div>
-            </div>
+            <div className="map-mobile-zone-dropdown-title" aria-hidden="true">Land zone</div>
+            {landZoneOptions.map((option) => {
+              const selected = (filters.landZones || []).includes(option.value);
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={selected ? 'active' : ''}
+                  onClick={() => onLandZoneToggle?.(option.value)}
+                >
+                  <span className="map-mobile-zone-checkbox" aria-hidden="true">{selected && <Check size={13} />}</span>
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
         )}
+
+        {budgetDropdownOpen && (
+          <div
+            className="map-mobile-budget-dropdown-portal"
+            role="group"
+            aria-label="Maximum budget"
+            style={{
+              position: 'fixed',
+              top: `${budgetMenuPosition.top}px`,
+              left: `${budgetMenuPosition.left}px`,
+              zIndex: 9999
+            }}
+          >
+            <div className="map-mobile-budget-dropdown-title">Maximum budget</div>
+            <button
+              type="button"
+              className={filters.budgetMax <= 2000000 ? 'active' : ''}
+              aria-pressed={filters.budgetMax <= 2000000}
+              onClick={() => {
+                onSelectBudgetMax?.(2000000);
+                setBudgetDropdownOpen(false);
+              }}
+            >Under ₹20L</button>
+            <button
+              type="button"
+              className={filters.budgetMax === 5000000 ? 'active' : ''}
+              aria-pressed={filters.budgetMax === 5000000}
+              onClick={() => {
+                onSelectBudgetMax?.(5000000);
+                setBudgetDropdownOpen(false);
+              }}
+            >Under ₹50L</button>
+            <label className="map-mobile-budget-slider">
+              <span><span>Custom</span><strong>₹{Math.round((filters.budgetMax || 5000000) / 100000)}L</strong></span>
+              <input
+                type="range"
+                min="800000"
+                max="5000000"
+                step="100000"
+                value={filters.budgetMax || 5000000}
+                aria-label="Custom maximum budget"
+                onChange={(event) => onSelectBudgetMax?.(Number(event.target.value))}
+              />
+            </label>
+          </div>
+        )}
+
+        {purposeDropdownOpen && (
+          <div
+            className="map-mobile-purpose-dropdown-portal"
+            role="listbox"
+            aria-label="Filter by purpose"
+            style={{
+              position: 'fixed',
+              top: `${purposeMenuPosition.top}px`,
+              left: `${purposeMenuPosition.left}px`,
+              zIndex: 9999
+            }}
+          >
+            <button
+              type="button"
+              role="option"
+              aria-selected={!filters.transactionType || filters.transactionType === 'buy'}
+              className={(!filters.transactionType || filters.transactionType === 'buy') ? 'active' : ''}
+              onClick={() => {
+                onSelectTransactionType ? onSelectTransactionType('buy') : onToggleTransactionType?.();
+                setPurposeDropdownOpen(false);
+              }}
+            >
+              <span className="buyer-property-type-radio" aria-hidden="true"><i /></span>
+              Buy
+            </button>
+            <button
+              type="button"
+              role="option"
+              aria-selected={filters.transactionType === 'rent'}
+              className={filters.transactionType === 'rent' ? 'active' : ''}
+              onClick={() => {
+                onSelectTransactionType ? onSelectTransactionType('rent') : onToggleTransactionType?.();
+                setPurposeDropdownOpen(false);
+              }}
+            >
+              <span className="buyer-property-type-radio" aria-hidden="true"><i /></span>
+              Rent
+            </button>
+            <button
+              type="button"
+              role="option"
+              aria-selected={filters.transactionType === 'all'}
+              className={filters.transactionType === 'all' ? 'active' : ''}
+              onClick={() => {
+                onSelectTransactionType ? onSelectTransactionType('all') : onToggleTransactionType?.();
+                setPurposeDropdownOpen(false);
+              }}
+            >
+              <span className="buyer-property-type-radio" aria-hidden="true"><i /></span>
+              All (Buy & Rent)
+            </button>
+          </div>
+        )}
+
+        {propertyType !== 'plots' && (flatListingsLoading || flatListingsError || projects.length === 0) && <div className="map-flat-listing-status" role={flatListingsError ? 'alert' : 'status'}>
+          {flatListingsLoading ? 'Loading flats on the map…' : flatListingsError || 'No flat listings with map locations are available yet.'}
+        </div>}
+
+        {!externalOverlayOpen && <div className={`map-top-right-controls ${isAdmin ? 'has-admin-map-actions' : ''}`}>
+          {isAdmin && <>
+            <button
+              type="button"
+              className="map-kml-export-button"
+              onClick={() => downloadProjectsKml(projects)}
+              disabled={!projects.some((project) => normalizeProjectPolygon(project?.layoutPolygon).length >= 3)}
+              title="Export all available project layouts"
+            ><Download size={16} /> Export layouts</button>
+            <button
+              type="button"
+              className="map-kml-export-button map-radius-toggle"
+              onClick={() => setShowAdminRadius((visible) => !visible)}
+              aria-pressed={showAdminRadius}
+              title="Show or hide a 10 km circle around the map center"
+            ><MapPin size={16} /> {showAdminRadius ? 'Hide 10 km radius' : 'Show 10 km radius'}</button>
+          </>}
+          {mapReady && <div className="map-type-preview-group" role="group" aria-label="Map type">
+            <button
+              type="button"
+              className={`map-type-preview ${mapType === 'satellite' ? 'is-satellite' : 'is-default'}`}
+              onClick={() => changeMapType(mapType === 'satellite' ? 'roadmap' : 'satellite')}
+              title={mapType === 'satellite' ? 'Switch to default map' : 'Switch to satellite map'}
+              aria-label={mapType === 'satellite' ? 'Switch to default map' : 'Switch to satellite map'}
+            >
+              <img
+                src={mapType === 'satellite' ? '/maps/default-preview.png' : '/maps/satellite-preview.png'}
+                alt=""
+                aria-hidden="true"
+              />
+              <span className="map-type-preview-label">
+                {mapType === 'satellite' ? 'Default' : 'Satellite'}
+              </span>
+            </button>
+          </div>}
+        </div>}
 
       </div>
 

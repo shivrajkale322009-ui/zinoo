@@ -10,12 +10,13 @@ import android.os.Build;
 import android.util.Log;
 
 import com.druvio.app.BuildConfig;
+import com.druvio.app.R;
 import com.google.firebase.messaging.FirebaseMessaging;
 
 import java.util.Map;
 
 public final class DruvioFcmManager {
-    public static final String CHANNEL_ID = "druvio_default";
+    public static final String CHANNEL_ID = "zinoo_default_v2";
     public static final String TOPIC_ALL_USERS = "all_users";
     private static final String TAG = "DruvioFCM";
 
@@ -51,13 +52,18 @@ public final class DruvioFcmManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationChannel channel = new NotificationChannel(
             CHANNEL_ID,
-            "Druvio",
+            "Zinoo notifications",
             NotificationManager.IMPORTANCE_DEFAULT
         );
-        channel.setDescription("Druvio product notifications");
+        channel.setDescription("Product notifications from Zinoo");
         channel.enableVibration(false);
         channel.setVibrationPattern(null);
-        channel.setSound(null, (AudioAttributes) null);
+        Uri soundUri = Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.zinoo_notification_sound);
+        AudioAttributes audioAttributes = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build();
+        channel.setSound(soundUri, audioAttributes);
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.createNotificationChannel(channel);
     }
@@ -65,9 +71,11 @@ public final class DruvioFcmManager {
     public static String deepLinkFromData(Map<String, String> data) {
         if (data == null) return null;
         String link = firstNonBlank(data.get("deep_link"), data.get("deeplink"), data.get("link"));
-        if (link != null && isAllowedDeepLink(link)) return link;
+        if (link != null && isAllowedDeepLink(link)) return addCampaignId(link, data.get("campaignId"));
         String screen = data.get("screen");
-        return screen == null ? null : screenDeepLink(screen);
+        String campaignId = data.get("campaignId");
+        String destination = screen == null && campaignId != null ? "home" : screen;
+        return addCampaignId(destination == null ? null : screenDeepLink(destination), campaignId);
     }
 
     public static String deepLinkFromIntent(Intent intent) {
@@ -102,6 +110,12 @@ public final class DruvioFcmManager {
         String scheme = uri.getScheme();
         return "druvio".equalsIgnoreCase(scheme)
             || "https".equalsIgnoreCase(scheme);
+    }
+
+    private static String addCampaignId(String link, String campaignId) {
+        if (link == null || campaignId == null || campaignId.trim().isEmpty()) return link;
+        Uri uri = Uri.parse(link);
+        return uri.buildUpon().appendQueryParameter("campaignId", campaignId.trim()).build().toString();
     }
 
     private static String firstNonBlank(String... values) {

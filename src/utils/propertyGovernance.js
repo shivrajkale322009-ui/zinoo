@@ -63,8 +63,7 @@ export function getPropertyGovernance(property = {}, options = {}) {
   if (pendingDocuments) issues.push(issue('legal', 'documents_need_review', `${pendingDocuments} document${pendingDocuments === 1 ? '' : 's'} need review.`, 'advisory'));
   sections.push({ id: 'legal', label: 'Legal & documents', state: !legalPresent ? SECTION_STATE.INCOMPLETE : pendingDocuments ? SECTION_STATE.NEEDS_REVIEW : SECTION_STATE.COMPLETE, message: !legalPresent ? 'Required legal fields are missing' : pendingDocuments ? 'Documents await review' : documents.length ? 'Legal fields and documents reviewed' : 'Legal fields present; no documents supplied' });
 
-  if (!present(cover)) issues.push(issue('media', 'cover_missing', 'Add a cover or hero image.'));
-  sections.push({ id: 'media', label: 'Media', state: present(cover) ? SECTION_STATE.COMPLETE : SECTION_STATE.INCOMPLETE, message: present(cover) ? 'Buyer-facing cover present' : 'Cover or hero image missing' });
+  sections.push({ id: 'media', label: 'Media', state: present(cover) ? SECTION_STATE.COMPLETE : SECTION_STATE.NOT_APPLICABLE, message: present(cover) ? 'Buyer-facing cover present' : 'Optional; default background shown' });
 
   if (!sellerAssociationValid) issues.push(issue('seller', 'seller_invalid', 'Assign an approved seller.'));
   sections.push({ id: 'seller', label: 'Seller assignment', state: sellerAssociationValid ? SECTION_STATE.COMPLETE : SECTION_STATE.INVALID, message: sellerAssociationValid ? 'Approved seller assigned' : 'Approved seller required' });

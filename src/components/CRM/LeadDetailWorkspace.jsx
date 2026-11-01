@@ -1,6 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
+import { collection, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { db } from '../../firebaseConfig';
 import { updateNoteWithDate } from '../../utils/noteDateShortcut';
 import NoteText from './NoteText';
+import LeadNotesSection from './LeadNotesSection';
 import {
   ArrowLeft,
   Phone,
@@ -45,6 +48,7 @@ import { getProjectShareData } from '../../utils/projectShare';
 import { getProjectPublicUrl } from '../../utils/projectPublicUrl';
 import SiteVisitModal from './SiteVisitModal';
 import FollowUpModal from './FollowUpModal';
+import ConvertToDealModal from '../DealDesk/ConvertToDealModal';
 
 export default function LeadDetailWorkspace({
   lead,
@@ -52,6 +56,7 @@ export default function LeadDetailWorkspace({
   agents = [],
   currentUser = null,
   onBack,
+  onOpenDialer,
   onUpdateLead
 }) {
   const [activeTab, setActiveTab] = useState('requirements'); // 'requirements', 'projects', 'visits', 'followups', 'timeline', 'notes'
@@ -77,6 +82,10 @@ export default function LeadDetailWorkspace({
   const [isLostModalOpen, setIsLostModalOpen] = useState(false);
   const [lostReason, setLostReason] = useState(CLOSED_LOST_REASONS[0]);
   const [lostNotes, setLostNotes] = useState('');
+  const [stageSaving, setStageSaving] = useState(false);
+  const [stageError, setStageError] = useState('');
+  const [wonSaving, setWonSaving] = useState(false);
+  const [wonError, setWonError] = useState('');
 
   const [isWonModalOpen, setIsWonModalOpen] = useState(false);
   const [wonData, setWonData] = useState({
@@ -89,9 +98,50 @@ export default function LeadDetailWorkspace({
     commissionStatus: 'Pending'
   });
 
+  // Convert to Deal modal
+  const [isConvertToDealModalOpen, setIsConvertToDealModalOpen] = useState(false);
+  const [developers, setDevelopers] = useState([]);
+
+  // Load developers for deal conversion
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'users'), orderBy('displayName')),
+      (snapshot) => {
+        const allUsers = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+        // Filter for sellers/developers
+        const sellers = allUsers.filter((u) => 
+          u.permissions?.seller === true || u.role === 'seller'
+        );
+        setDevelopers(sellers);
+      },
+      () => setDevelopers([])
+    );
+    return () => unsubscribe();
+  }, []);
+
   // Project attach picker
   const [selectedProjectIdToAttach, setSelectedProjectIdToAttach] = useState('');
   const [newNoteText, setNewNoteText] = useState('');
+  const [callActivities, setCallActivities] = useState([]);
+
+  useEffect(() => {
+    const uid = currentUser?.uid;
+    if (!uid || !lead?.id) {
+      setCallActivities([]);
+      return undefined;
+    }
+    return onSnapshot(
+      query(
+        collection(db, 'callActivities'),
+        where('agentId', '==', uid),
+        where('leadId', '==', lead.id),
+        orderBy('startedAt', 'desc'),
+        limit(50)
+      ),
+      (snapshot) => setCallActivities(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))),
+      () => setCallActivities([])
+    );
+  }, [currentUser?.uid, lead?.id]);
 
   if (!lead) return null;
 
@@ -108,20 +158,32 @@ export default function LeadDetailWorkspace({
     return !attachedProjectIds.has(id);
   });
 
+  const timelineEntries = [
+    ...callActivities.filter((call) => call.leadCollection === 'leads').map((call) => ({ kind: 'call', item: call })),
+    ...(lead.activities || []).map((activity) => ({ kind: 'activity', item: activity }))
+  ].sort((left, right) => {
+    const dateOf = (entry) => {
+      const value = entry.kind === 'call' ? entry.item.startedAt : entry.item.createdAt;
+      return value?.toDate ? value.toDate().getTime() : new Date(value || 0).getTime();
+    };
+    return dateOf(right) - dateOf(left);
+  });
+
   // Clean WhatsApp and Phone URLs
   const phoneDigits = lead.phone ? String(lead.phone).replace(/\D/g, '') : '';
   const waDigits = lead.whatsapp ? String(lead.whatsapp).replace(/\D/g, '') : phoneDigits;
   const whatsappUrl = waDigits ? `https://wa.me/${waDigits.startsWith('91') ? waDigits : `91${waDigits}`}` : '';
-  const callUrl = lead.phone ? `tel:${lead.phone}` : '';
 
   // Handle stage change
-  const handleStageSelect = (newStage) => {
-    if (newStage === lead.stage) return;
+  const handleStageSelect = async (newStage) => {
+    if (stageSaving || newStage === lead.stage) return;
+    setStageError('');
     if (newStage === 'Closed Lost') {
       setIsLostModalOpen(true);
       return;
     }
     if (newStage === 'Closed Won') {
+      setWonError('');
       setIsWonModalOpen(true);
       return;
     }
@@ -133,10 +195,18 @@ export default function LeadDetailWorkspace({
       user: currentUser
     });
 
-    onUpdateLead(lead.id, {
-      stage: newStage,
-      activities: [activity, ...(lead.activities || [])]
-    });
+    setStageSaving(true);
+    try {
+      const saved = await onUpdateLead(lead.id, {
+        stage: newStage,
+        activities: [activity, ...(lead.activities || [])]
+      });
+      if (saved === false) throw new Error('Could not save the stage. Please try again.');
+    } catch (error) {
+      setStageError(error?.message || 'Could not save the stage. Please try again.');
+    } finally {
+      setStageSaving(false);
+    }
   };
 
   const [lostSaving, setLostSaving] = useState(false);
@@ -153,7 +223,10 @@ export default function LeadDetailWorkspace({
     finally { setLostSaving(false); }
   };
 
-  const handleConfirmClosedWon = () => {
+  const handleConfirmClosedWon = async () => {
+    if (wonSaving) return;
+    setWonSaving(true);
+    setWonError('');
     const dealVal = Number(wonData.finalDealValue) || 0;
     const commPct = Number(wonData.commissionPercent) || 0;
     const expectedCommission = Math.round(dealVal * (commPct / 100));
@@ -168,23 +241,29 @@ export default function LeadDetailWorkspace({
       user: currentUser
     });
 
-    onUpdateLead(lead.id, {
-      stage: 'Closed Won',
-      temperature: 'Hot',
-      dealDetails: {
-        purchasedProjectId: wonData.purchasedProjectId,
-        purchasedProjectName: projName,
-        finalDealValue: dealVal,
-        closingDate: wonData.closingDate,
-        sellerName: wonData.sellerName,
-        commissionPercent: commPct,
-        expectedCommission,
-        commissionStatus: wonData.commissionStatus
-      },
-      activities: [activity, ...(lead.activities || [])]
-    });
-
-    setIsWonModalOpen(false);
+    try {
+      const saved = await onUpdateLead(lead.id, {
+        stage: 'Closed Won',
+        temperature: 'Hot',
+        dealDetails: {
+          purchasedProjectId: wonData.purchasedProjectId,
+          purchasedProjectName: projName,
+          finalDealValue: dealVal,
+          closingDate: wonData.closingDate,
+          sellerName: wonData.sellerName,
+          commissionPercent: commPct,
+          expectedCommission,
+          commissionStatus: wonData.commissionStatus
+        },
+        activities: [activity, ...(lead.activities || [])]
+      });
+      if (saved === false) throw new Error('Could not save the won deal. Please try again.');
+      setIsWonModalOpen(false);
+    } catch (error) {
+      setWonError(error?.message || 'Could not save the won deal. Please try again.');
+    } finally {
+      setWonSaving(false);
+    }
   };
 
   // Temperature update
@@ -548,10 +627,10 @@ export default function LeadDetailWorkspace({
 
           {/* Quick Action Buttons */}
           <div className="crm-header-controls">
-            {callUrl && (
-              <a href={callUrl} className="crm-btn crm-btn-secondary" style={{ height: 36 }}>
+            {lead.phone && (
+              <button type="button" onClick={() => onOpenDialer?.(lead)} className="crm-btn crm-btn-secondary" style={{ height: 36 }}>
                 <Phone size={15} color="#2563eb" /> Call
-              </a>
+              </button>
             )}
             {whatsappUrl && (
               <a
@@ -586,6 +665,26 @@ export default function LeadDetailWorkspace({
             >
               <Building size={15} /> Schedule Site Visit
             </button>
+            {!lead.dealId && (
+              <button
+                type="button"
+                className="crm-btn crm-btn-primary"
+                style={{ height: 36, backgroundColor: '#7e22ce', borderColor: '#e9d5ff' }}
+                onClick={() => setIsConvertToDealModalOpen(true)}
+              >
+                <DollarSign size={15} /> Convert to Deal
+              </button>
+            )}
+            {lead.dealId && (
+              <button
+                type="button"
+                className="crm-btn crm-btn-secondary"
+                style={{ height: 36, backgroundColor: '#f0fdf4', borderColor: '#bbf7d0', color: '#15803d' }}
+                disabled
+              >
+                <CheckCircle2 size={15} /> Deal Created
+              </button>
+            )}
           </div>
         </div>
 
@@ -602,6 +701,7 @@ export default function LeadDetailWorkspace({
                   type="button"
                   key={st.key}
                   className={`crm-step-item ${isCurrent ? 'current' : ''}`}
+                  disabled={!onUpdateLead || stageSaving}
                   onClick={() => handleStageSelect(st.key)}
                 >
                   <span>{idx + 1}.</span> {st.label}
@@ -609,6 +709,8 @@ export default function LeadDetailWorkspace({
               );
             })}
           </div>
+          {stageSaving && <p role="status" style={{ margin: '4px 0 0', fontSize: 12, color: '#64748b' }}>Saving stage…</p>}
+          {stageError && <p role="alert" style={{ margin: '4px 0 0', fontSize: 12, color: '#b91c1c' }}>{stageError}</p>}
         </div>
       </div>
 
@@ -693,7 +795,7 @@ export default function LeadDetailWorkspace({
           onClick={() => setActiveTab('timeline')}
         >
           <Clock size={16} /> Activity History
-          <span className="crm-tab-count">{(lead.activities || []).length}</span>
+          <span className="crm-tab-count">{(lead.activities || []).length + callActivities.length}</span>
         </button>
         <button
           type="button"
@@ -1234,7 +1336,7 @@ export default function LeadDetailWorkspace({
                 </h3>
               </div>
 
-              {(!lead.activities || lead.activities.length === 0) ? (
+              {(!lead.activities || lead.activities.length === 0) && callActivities.length === 0 ? (
                 <div className="crm-empty-state">
                   <Clock size={36} />
                   <h3>No recorded activity yet</h3>
@@ -1242,21 +1344,41 @@ export default function LeadDetailWorkspace({
                 </div>
               ) : (
                 <div className="crm-timeline">
-                  {lead.activities.map((act) => (
-                    <div key={act.id} className="crm-timeline-item">
+                  {timelineEntries.map(({ kind, item }) => {
+                    if (kind === 'call') {
+                      const startedAt = item.startedAt?.toDate ? item.startedAt.toDate() : new Date(item.startedAt || 0);
+                      const followUpAt = item.followUpAt?.toDate ? item.followUpAt.toDate() : item.followUpAt ? new Date(item.followUpAt) : null;
+                      return (
+                        <div key={`call-${item.id}`} className="crm-timeline-item">
+                        <div className="crm-timeline-dot" />
+                        <div className="crm-timeline-head">
+                          <span className="crm-timeline-title">{item.direction === 'incoming' ? 'Incoming call' : 'Outgoing call'} · {item.phoneNumberNormalized}</span>
+                          <span className="crm-timeline-time">{Number.isFinite(startedAt.getTime()) ? startedAt.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Time unavailable'}</span>
+                        </div>
+                        <div className="crm-timeline-desc">Status: {item.callStatus || 'Unknown'}{item.durationSeconds != null ? ` · ${item.durationSeconds}s` : ''}{item.outcome ? ` · Outcome: ${item.outcome}` : ''}</div>
+                        {item.notes && <div className="crm-timeline-desc">{item.notes}</div>}
+                        {followUpAt && <div className="crm-timeline-author">Follow-up: {followUpAt.toLocaleString('en-GB')}</div>}
+                        <div className="crm-timeline-author">By: {item.agentName || 'Zinoo agent'}</div>
+                      </div>
+                      );
+                    }
+                    const createdAt = item.createdAt ? new Date(item.createdAt) : null;
+                    return (
+                    <div key={item.id} className="crm-timeline-item">
                       <div className="crm-timeline-dot" />
                       <div className="crm-timeline-head">
-                        <span className="crm-timeline-title">{act.title || act.type}</span>
+                        <span className="crm-timeline-title">{item.title || item.type}</span>
                         <span className="crm-timeline-time">
-                          {new Date(act.createdAt).toLocaleString('en-GB', {
+                          {createdAt && Number.isFinite(createdAt.getTime()) ? createdAt.toLocaleString('en-GB', {
                             day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
-                          })}
+                          }) : 'Time unavailable'}
                         </span>
                       </div>
-                      <div className="crm-timeline-desc">{act.description}</div>
-                      <div className="crm-timeline-author">By: {act.createdByName || 'Admin'}</div>
+                      <div className="crm-timeline-desc">{item.description}</div>
+                      <div className="crm-timeline-author">By: {item.createdByName || 'Admin'}</div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1276,51 +1398,12 @@ export default function LeadDetailWorkspace({
                 </div>
               </div>
 
-              {/* Add Note Form */}
-              <form onSubmit={handleAddNote} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <textarea
-                  placeholder="Type an internal note regarding buyer sentiment, payment plan discussion, or site visit feedback..."
-                  value={newNoteText}
-                  onChange={(e) => setNewNoteText(e.target.value)}
-                  rows={3}
-                  style={{
-                    width: '100%',
-                    padding: 10,
-                    borderRadius: 8,
-                    border: '1px solid #cbd5e1',
-                    fontSize: 13
-                  }}
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="submit" className="crm-btn crm-btn-primary" disabled={!newNoteText.trim()}>
-                    <Send size={14} /> Add Note
-                  </button>
-                </div>
-              </form>
-
-              {/* Notes list */}
-              {(!lead.notes || lead.notes.length === 0) ? (
-                <p style={{ fontSize: 12, color: '#64748b', textAlign: 'center', margin: '20px 0' }}>
-                  No internal notes recorded yet.
-                </p>
-              ) : (
-                <div className="crm-notes-list">
-                  {lead.notes.map((note) => (
-                    <div key={note.id} className="crm-note-bubble">
-                      <div className="crm-note-meta">
-                        <strong style={{ color: '#0f172a' }}>{note.createdByName || 'Admin'}</strong>
-                        <span>
-                          {new Date(note.createdAt).toLocaleString('en-GB', {
-                            day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
-                          })}
-                        </span>
-                      </div>
-                      {note.stage && <span className="crm-note-stage-tag">{note.stage}</span>}
-                      <div className="crm-note-text"><NoteText>{note.text}</NoteText></div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <LeadNotesSection
+                lead={lead}
+                currentUser={currentUser}
+                onUpdateLead={onUpdateLead}
+                embedded
+              />
             </div>
           )}
         </div>
@@ -1483,11 +1566,11 @@ export default function LeadDetailWorkspace({
 
       {/* Closed Won Modal */}
       {isWonModalOpen && (
-        <div className="crm-modal-backdrop" onClick={() => setIsWonModalOpen(false)}>
+        <div className="crm-modal-backdrop" onClick={() => !wonSaving && setIsWonModalOpen(false)}>
           <div className="crm-modal" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
             <div className="crm-modal-header">
               <h3 style={{ color: '#15803d' }}>🎉 Mark Lead as Closed Won</h3>
-              <button type="button" className="crm-icon-btn" onClick={() => setIsWonModalOpen(false)}>
+              <button type="button" className="crm-icon-btn" disabled={wonSaving} onClick={() => setIsWonModalOpen(false)}>
                 <X size={16} />
               </button>
             </div>
@@ -1562,17 +1645,41 @@ export default function LeadDetailWorkspace({
                   {formatIndianCurrency((Number(wonData.finalDealValue) || 0) * ((Number(wonData.commissionPercent) || 0) / 100))}
                 </strong>
               </div>
+              {wonError && <p role="alert" style={{ margin: '12px 0 0', color: '#b91c1c', fontSize: 13 }}>{wonError}</p>}
             </div>
             <div className="crm-modal-footer">
-              <button type="button" className="crm-btn crm-btn-secondary" onClick={() => setIsWonModalOpen(false)}>
+              <button type="button" className="crm-btn crm-btn-secondary" disabled={wonSaving} onClick={() => setIsWonModalOpen(false)}>
                 Cancel
               </button>
-              <button type="button" className="crm-btn crm-btn-primary" onClick={handleConfirmClosedWon}>
-                Save Won Deal
+              <button type="button" className="crm-btn crm-btn-primary" disabled={wonSaving} onClick={handleConfirmClosedWon}>
+                {wonSaving ? 'Saving…' : 'Save Won Deal'}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Convert to Deal Modal */}
+      {isConvertToDealModalOpen && (
+        <ConvertToDealModal
+          lead={lead}
+          projects={projects}
+          developers={developers}
+          user={currentUser}
+          onClose={() => setIsConvertToDealModalOpen(false)}
+          onSuccess={(message) => {
+            // Refresh lead data after conversion
+            setIsConvertToDealModalOpen(false);
+            // The parent component should refresh the lead
+            if (onUpdateLead) {
+              // Trigger a refresh by calling onUpdateLead with no changes
+              onUpdateLead(lead.id, {});
+            }
+          }}
+          onError={(error) => {
+            console.error('Deal conversion error:', error);
+          }}
+        />
       )}
     </div>
   );

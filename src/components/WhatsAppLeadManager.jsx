@@ -1,8 +1,8 @@
 import WhatsAppTemplatePreview from './WhatsAppTemplatePreview';
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, increment, onSnapshot, orderBy, query, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, increment, onSnapshot, orderBy, query, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { CheckCircle2, ChevronRight, MessageCircle, Plus, Send, Users } from 'lucide-react';
+import { CheckCircle2, ChevronRight, MessageCircle, Plus, Send, Trash2, Users } from 'lucide-react';
 import { auth, db, functions, marketingDb } from '../firebaseConfig';
 import { parseLeadCsv } from '../utils/leadCsv';
 import { getEpochMs } from '../utils/crmLeadModel';
@@ -88,16 +88,38 @@ const leadDisplayName = (name) => {
 
 const parseImportedLead = (line, fallbackDate, fallbackTime) => {
   const rawLine = String(line || '').trim();
-  // WhatsApp copy/paste can preserve tabs or turn them into plain spaces.
-  // Read the date, time, and final phone field first, allowing an empty name.
+  // Preserve tab-separated columns so Date, Name, Phone rows and blank names work.
   const datePattern = '(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4}|\\d{1,2}\\s+[a-z]+(?:\\s+\\d{4})?)';
   const timePattern = '\\d{1,2}:\\d{2}(?:\\s*[ap]\\.?m\\.?)?';
+  const tabColumns = rawLine.split('\t').map((value) => value.trim());
+  if (tabColumns.length >= 3) {
+    const dateIndex = tabColumns.findIndex((value) => Boolean(resolveLeadDate(value, fallbackDate)));
+    const timeIndex = tabColumns.findIndex((value) => Boolean(normalizeLeadTime(value)));
+    const phoneIndex = tabColumns.findIndex((value) => Boolean(normalizeIndianImportPhone(value)));
+    if (dateIndex >= 0 && phoneIndex >= 0 && dateIndex !== phoneIndex) {
+      const excluded = new Set([dateIndex, phoneIndex, ...(timeIndex >= 0 ? [timeIndex] : [])]);
+      const name = tabColumns.filter((_, index) => !excluded.has(index)).join(' ').trim();
+      return {
+        name: name || 'Sir/Madam',
+        phone: normalizeIndianImportPhone(tabColumns[phoneIndex]),
+        date: resolveLeadDate(tabColumns[dateIndex], fallbackDate),
+        importTime: timeIndex >= 0 ? normalizeLeadTime(tabColumns[timeIndex]) : fallbackTime
+      };
+    }
+  }
+  // Also accept a simple three-field row separated by spaces, with or without time.
   const naturalRecord = rawLine.match(new RegExp(`^(${datePattern})\\s*(.*?)\\s*(${timePattern})\\s*(.+)$`, 'i'));
   if (naturalRecord) {
     const date = resolveLeadDate(naturalRecord[1], fallbackDate);
     const importTime = normalizeLeadTime(naturalRecord[3]);
     const phone = normalizeIndianImportPhone(naturalRecord[4]);
     if (date && importTime && phone) return { name: naturalRecord[2].trim() || 'Sir/Madam', phone, date, importTime };
+  }
+  const naturalWithoutTime = rawLine.match(new RegExp(`^(${datePattern})\\s*(.*?)\\s*(\\+?\\d[\\d\\s().-]{8,})$`, 'i'));
+  if (naturalWithoutTime) {
+    const date = resolveLeadDate(naturalWithoutTime[1], fallbackDate);
+    const phone = normalizeIndianImportPhone(naturalWithoutTime[3]);
+    if (date && phone) return { name: naturalWithoutTime[2].trim() || 'Sir/Madam', phone, date, importTime: fallbackTime };
   }
   // Support a spreadsheet pasted in any column order, including Name, Phone, Date, Time.
   const columns = rawLine.split(/\t|,/).map((value) => value.trim()).filter(Boolean);
@@ -115,23 +137,36 @@ const parseImportedLead = (line, fallbackDate, fallbackTime) => {
 
 export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, onViewChange, onOpenCampaign }) {
   const [campaigns, setCampaigns] = useState([]), [templates, setTemplates] = useState([]), [imports, setImports] = useState([]), [open, setOpen] = useState(false), [saving, setSaving] = useState(false), [selected, setSelected] = useState(null), [recipients, setRecipients] = useState([]), [confirmOpen, setConfirmOpen] = useState(false);
-  const [draft, setDraft] = useState({ name: '', audience: 'all', projectId: '', stage: '', templateId: '', customIds: [] });
+  const [draft, setDraft] = useState({ name: '', audience: 'all', projectId: '', stages: [], templateId: '', customIds: [] });
   const [lastCustomLeadId, setLastCustomLeadId] = useState(null);
   const [headerMediaUrl, setHeaderMediaUrl] = useState(DEFAULT_CAMPAIGN_HEADER_IMAGE);
   const [mediaReady, setMediaReady] = useState(false);
   const [customLeadSearch, setCustomLeadSearch] = useState('');
   const [customLeadLimit, setCustomLeadLimit] = useState(100);
+  const [campaignFilterId, setCampaignFilterId] = useState('');
+  const [campaignStatusFilter, setCampaignStatusFilter] = useState('');
+  const [campaignRecipientStatuses, setCampaignRecipientStatuses] = useState(() => new Map());
+  const [campaignFilterLoading, setCampaignFilterLoading] = useState(false);
+  const [deletingCampaignId, setDeletingCampaignId] = useState('');
   const matchingCustomLeads = useMemo(() => {
     const search = customLeadSearch.trim().toLowerCase();
     const digits = search.replace(/\D/g, '');
     return leads.filter((lead) => {
       const displayName = leadDisplayName(lead.name);
-      return !search || displayName.toLowerCase().includes(search)
+      const matchesSearch = !search || displayName.toLowerCase().includes(search)
         || String(lead.phone || '').toLowerCase().includes(search)
         || (digits && /^[+\d\s().-]+$/.test(search) && String(lead.phone || '').replace(/\D/g, '').includes(digits));
+      if (!matchesSearch) return false;
+      if (!campaignFilterId) return true;
+      const status = campaignRecipientStatuses.get(phoneKey(lead.phone));
+      if (!status) return false;
+      if (campaignStatusFilter === 'SUCCESSFUL') return ['SENT', 'DELIVERED'].includes(status);
+      if (campaignStatusFilter === 'FAILED') return status === 'FAILED';
+      if (campaignStatusFilter === 'PENDING') return ['PENDING', 'QUEUED', 'SENDING'].includes(status);
+      return true;
     })
       .sort((a, b) => leadUploadTime(b) - leadUploadTime(a) || String(a.id).localeCompare(String(b.id)));
-  }, [leads, customLeadSearch]);
+  }, [leads, customLeadSearch, campaignFilterId, campaignRecipientStatuses, campaignStatusFilter]);
   const visibleCustomLeads = useMemo(() => matchingCustomLeads.slice(0, customLeadLimit), [matchingCustomLeads, customLeadLimit]);
 
   const handleCustomLeadSelect = (leadId, event) => {
@@ -201,6 +236,28 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
     return () => { active = false; };
   }, [onError]);
   useEffect(() => marketingAccessReady ? onSnapshot(query(collection(marketingDb, 'whatsapp_campaigns'), orderBy('createdAt', 'desc')), s => setCampaigns(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => onError('Unable to load WhatsApp campaigns.')) : undefined, [marketingAccessReady, onError]);
+  useEffect(() => {
+    let active = true;
+    if (!marketingAccessReady || !campaignFilterId) {
+      setCampaignRecipientStatuses(new Map());
+      setCampaignFilterLoading(false);
+      return undefined;
+    }
+    setCampaignFilterLoading(true);
+    getDocs(collection(marketingDb, 'whatsapp_campaigns', campaignFilterId, 'recipients'))
+      .then((snapshot) => {
+        if (!active) return;
+        setCampaignRecipientStatuses(new Map(snapshot.docs.map((recipient) => {
+          const data = recipient.data();
+          return [phoneKey(data.phoneNumber), String(data.status || 'PENDING').toUpperCase()];
+        }).filter(([phone]) => phone)));
+      })
+      .catch((error) => {
+        if (active) onError(error?.message || 'Unable to load recipients from this campaign.');
+      })
+      .finally(() => { if (active) setCampaignFilterLoading(false); });
+    return () => { active = false; };
+  }, [campaignFilterId, marketingAccessReady, onError]);
   useEffect(() => onSnapshot(query(collection(db, 'leadImports'), orderBy('uploadedAt', 'desc')), s => setImports(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => onError('Unable to load lead import history.')), [onError]);
   useEffect(() => {
     if (!marketingAccessReady) return undefined;
@@ -218,9 +275,9 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
   }, [marketingAccessReady, onError]);
   useEffect(() => marketingAccessReady && selected ? onSnapshot(query(collection(marketingDb, 'whatsapp_campaigns', selected.id, 'recipients'), orderBy('createdAt', 'desc')), s => setRecipients(s.docs.map(d => ({ id: d.id, ...d.data() }))), () => onError('Unable to load campaign results.')) : undefined, [marketingAccessReady, selected, onError]);
   const projects = useMemo(() => [...new Map(leads.filter(l => l.projectId).map(l => [l.projectId, l.project || l.projectId])).entries()], [leads]);
-  const stages = useMemo(() => [...new Set(leads.map(l => l.stage).filter(Boolean))], [leads]);
+  const stages = useMemo(() => [...new Set(leads.map(l => l.stage).filter((stage) => stage && stage !== 'Contacted'))], [leads]);
   const eligible = leads.filter(l => l.phone && l.whatsappOptIn === true).length;
-  const estimate = draft.audience === 'custom' ? draft.customIds.length : draft.audience === 'project' ? leads.filter(l => l.projectId === draft.projectId && l.phone && l.whatsappOptIn === true).length : draft.audience === 'stage' ? leads.filter(l => l.stage === draft.stage && l.phone && l.whatsappOptIn === true).length : eligible;
+  const estimate = draft.audience === 'custom' ? draft.customIds.length : draft.audience === 'project' ? leads.filter(l => l.projectId === draft.projectId && l.phone && l.whatsappOptIn === true).length : draft.audience === 'stage' ? leads.filter(l => draft.stages.includes(l.stage) && l.phone && l.whatsappOptIn === true).length : eligible;
   const approved = templates.filter((template) => String(template.status || '').trim().toUpperCase() === 'APPROVED');
   const selectedTemplate = templates.find(t => t.id === draft.templateId);
   const visibleLeads = useMemo(() => {
@@ -256,7 +313,7 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
   const nextSerialNumber = useMemo(() => Math.max(leads.length, ...[...serialByPhone.values()], 0) + 1, [leads.length, serialByPhone]);
   const create = async () => {
     if (!mediaReady) return onError('Wait for the template preview and select valid header media.');
-    if (!draft.name.trim() || !draft.templateId || (draft.audience === 'project' && !draft.projectId) || (draft.audience === 'stage' && !draft.stage)) return onError('Complete the campaign name, audience, and approved template.');
+    if (!draft.name.trim() || !draft.templateId || (draft.audience === 'project' && !draft.projectId) || (draft.audience === 'stage' && !draft.stages.length)) return onError('Complete the campaign name, audience, and approved template.');
     if (!estimate) return onError('Select at least one eligible lead before sending.');
     setConfirmOpen(true);
   };
@@ -264,15 +321,30 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
     if (!mediaReady || saving || !confirmOpen || !draft.name.trim() || !draft.templateId || !estimate) return;
     setSaving(true);
     try {
-      const result = await httpsCallable(functions, 'createWhatsAppCampaign')({ name: draft.name, templateId: draft.templateId, headerMediaUrl, audience: { type: draft.audience, projectId: draft.projectId || undefined, stage: draft.stage || undefined, leadIds: draft.customIds } });
+      const result = await httpsCallable(functions, 'createWhatsAppCampaign')({ name: draft.name, templateId: draft.templateId, headerMediaUrl, audience: { type: draft.audience, projectId: draft.projectId || undefined, stage: draft.stages.length === 1 ? draft.stages[0] : undefined, stages: draft.stages, leadIds: draft.customIds } });
       setConfirmOpen(false);
       setOpen(false);
       setHeaderMediaUrl(DEFAULT_CAMPAIGN_HEADER_IMAGE);
-      setDraft({ name: '', audience: 'all', projectId: '', stage: '', templateId: '', customIds: [] });
+      setDraft({ name: '', audience: 'all', projectId: '', stages: [], templateId: '', customIds: [] });
       setLastCustomLeadId(null);
       onSuccess(`Campaign queued for ${result.data.recipientCount} recipients.`);
     }
     catch (e) { onError(e?.message || 'Unable to queue the campaign.'); } finally { setSaving(false); }
+  };
+  const deleteCampaign = async (campaign) => {
+    if (!campaign?.id || deletingCampaignId) return;
+    if (!window.confirm(`Permanently delete the campaign “${campaign.name || 'Unnamed campaign'}” and its delivery results? This cannot be undone.`)) return;
+    setDeletingCampaignId(campaign.id);
+    try {
+      await httpsCallable(functions, 'deleteWhatsAppCampaign')({ campaignId: campaign.id });
+      if (campaignFilterId === campaign.id) {
+        setCampaignFilterId('');
+        setCampaignStatusFilter('');
+      }
+      onSuccess(`Campaign “${campaign.name || 'Unnamed campaign'}” deleted.`);
+    } catch (error) {
+      onError(error?.message || 'Unable to delete this campaign.');
+    } finally { setDeletingCampaignId(''); }
   };
   const sent = campaigns.reduce((sum, c) => sum + (c.sentCount || 0), 0);
   const normalizeIndianPhone = (value) => {
@@ -347,7 +419,7 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
         .map((line) => parseImportedLead(line, importDate, importTime)).filter((lead) => lead.phone);
     } catch (error) { return onError(error.message); }
     if (!userId) return onError('Sign in again before importing leads.');
-    if (!rows.length) return onError('No valid leads found. Paste Date, Name (optional), Time, and a 10-digit or +91 phone number.');
+    if (!rows.length) return onError('No valid leads found. Paste Date, Name (optional), and a 10-digit or +91 phone number. Time is optional.');
     if (rows.length > 400) return onError('Import up to 400 rows at a time.');
     setImporting(true);
     try {
@@ -394,13 +466,30 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
   };
   if (selected) return <section className="whatsapp-marketing"><button className="btn-secondary" onClick={() => setSelected(null)}>← Back to campaigns</button><section className="admin-panel-section"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">Campaign results</span><h3>{selected.name}</h3><p>{selected.sentCount || 0} sent · {selected.deliveredCount || 0} delivered · {selected.failedCount || 0} failed</p></div><span className={`whatsapp-status ${tone(selected.status)}`}>{selected.status}</span></div><div className="whatsapp-recipient-results">{recipients.map(r => <div key={r.id}><span><strong>{leadDisplayName(r.leadName)}</strong><small>{r.phoneNumber}</small></span><span className={`whatsapp-status ${tone(r.status === 'DELIVERED' ? 'COMPLETED' : r.status === 'FAILED' ? 'FAILED' : 'SENDING')}`}>{r.status}</span>{r.errorMessage && <small>{r.errorMessage}</small>}</div>)}</div></section></section>;
   return <section className="whatsapp-marketing">
-    {importOpen && <section className="admin-panel-section whatsapp-builder whatsapp-import-form"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">Bulk import</span><h3>Import CRM leads</h3><p>Paste your WhatsApp export directly: <code>29 April [tab] Rutu Kharat [tab] 14:57 [tab] 80109 20376</code>. Zinoo saves each record’s date, name, time, and phone number.</p></div><button className="btn-secondary" onClick={() => setImportOpen(false)}>Cancel</button></div><label>Import name (optional)<input value={importName} placeholder="April WhatsApp leads" onChange={e => setImportName(e.target.value)} /></label><label>Default year/date for simple rows<input type="date" value={importDate} onChange={e => setImportDate(e.target.value)} /></label><label>Default time for simple rows<input type="time" value={importTime} onChange={e => setImportTime(e.target.value)} /></label><label>Leads<textarea value={importText} placeholder={'29 April\tRutu Kharat\t14:57\t80109 20376\n29 April\tShivnanda Gangasagre\t15:05\t820 802 8551'} onChange={e => setImportText(e.target.value)} /></label><label className="whatsapp-consent"><input type="checkbox" checked={updateExisting} onChange={e => setUpdateExisting(e.target.checked)} /> Update the name, date, and time for existing matching phone numbers.</label><p>Rows with their own date and time use those values. A duplicate phone number stays under its existing serial number.</p><div className="whatsapp-directory-actions"><button className="btn-secondary" disabled={importing || deletingLeads} onClick={importLeads}>{importing ? 'Importing…' : 'Import leads'}</button><button className="btn-secondary" disabled={importing || deletingLeads || !leads.length} onClick={deleteAllLeads}>{deletingLeads ? 'Deleting…' : 'Delete all leads'}</button></div></section>}
+    {importOpen && <section className="admin-panel-section whatsapp-builder whatsapp-import-form"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">Bulk import</span><h3>Import CRM leads</h3><p>Paste one lead per line as Date [tab] Name (optional) [tab] Phone. A time column is optional: <code>30 Sep [tab] Mahi [tab] 95454 91960</code>.</p></div><button className="btn-secondary" onClick={() => setImportOpen(false)}>Cancel</button></div><label>Import name (optional)<input value={importName} placeholder="September WhatsApp leads" onChange={e => setImportName(e.target.value)} /></label><label>Default year/date for simple rows<input type="date" value={importDate} onChange={e => setImportDate(e.target.value)} /></label><label>Default time if not provided<input type="time" value={importTime} onChange={e => setImportTime(e.target.value)} /></label><label>Leads<textarea value={importText} placeholder={'30 Sep\tMahi\t95454 91960\n30 Sep\t\t98345 69660\n1 Oct\tPratap Jeevanrao Patil\t70587 70421'} onChange={e => setImportText(e.target.value)} /></label><label className="whatsapp-consent"><input type="checkbox" checked={updateExisting} onChange={e => setUpdateExisting(e.target.checked)} /> Update the name, date, and time for existing matching phone numbers.</label><p>Rows with a time use it; otherwise the default time above is used. Duplicate phone numbers stay under their existing serial number.</p><div className="whatsapp-directory-actions"><button className="btn-secondary" disabled={importing || deletingLeads} onClick={importLeads}>{importing ? 'Importing…' : 'Import leads'}</button><button className="btn-secondary" disabled={importing || deletingLeads || !leads.length} onClick={deleteAllLeads}>{deletingLeads ? 'Deleting…' : 'Delete all leads'}</button></div></section>}
     {manualOpen && <section className="admin-panel-section whatsapp-builder whatsapp-manual-entry"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">New lead</span><h3>Add lead manually</h3><p>Add one lead and record consent only when it has been explicitly given.</p></div><button className="btn-secondary" onClick={() => setManualOpen(false)}>Cancel</button></div><label>Name (optional)<input value={manualLead.name} placeholder="Lead name" onChange={e => setManualLead({ ...manualLead, name: e.target.value })} /></label><label>WhatsApp phone number<input type="tel" inputMode="numeric" value={manualLead.phone} placeholder="8468845210" onChange={e => setManualLead({ ...manualLead, phone: e.target.value })} /></label><label className="whatsapp-consent"><input type="checkbox" checked={manualLead.whatsappOptIn} onChange={e => setManualLead({ ...manualLead, whatsappOptIn: e.target.checked })} /> I have recorded this lead’s consent to receive WhatsApp marketing messages.</label><button className="btn-primary" disabled={addingManual} onClick={addManualLead}><Plus size={17} /> {addingManual ? 'Adding…' : 'Add lead'}</button></section>}
     <div className="whatsapp-campaign-trigger whatsapp-dashboard-header"><button type="button" className="btn-primary" onClick={() => { setShowLeadList(false); onViewChange?.('overview'); setImportOpen(false); setManualOpen(false); setOpen(true); window.setTimeout(() => document.getElementById('whatsapp-campaign-builder')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0); }}><Plus size={17} /> Create campaign</button><button className="btn-secondary" onClick={() => { setOpen(false); setManualOpen(false); setImportOpen(true); }}><Plus size={17} /> Import leads</button><button className="btn-secondary" onClick={() => { setOpen(false); setImportOpen(false); setManualOpen(true); }}><Plus size={17} /> Add lead manually</button></div>
     <section className="whatsapp-summary-grid"><button type="button" className="whatsapp-summary-action" onClick={() => { setShowLeadList(true); onViewChange?.('total-leads'); }} aria-label={`Show all ${leads.length} leads`}><span>Total leads</span><div className="whatsapp-summary-metric"><b>{leads.length}</b><Users /></div><small>View all</small></button><article><span>Eligible leads</span><div className="whatsapp-summary-metric"><b>{eligible}</b><CheckCircle2 /></div></article><article><span>Campaigns</span><div className="whatsapp-summary-metric"><b>{campaigns.length}</b><MessageCircle /></div></article><article><span>Messages sent</span><div className="whatsapp-summary-metric"><b>{sent}</b><Send /></div></article></section>
     {showLeadList && <section className="admin-panel-section whatsapp-lead-directory"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">Lead directory</span><h3>All leads</h3><p>{visibleLeads.length ? (currentPage - 1) * 100 + 1 : 0}–{Math.min(currentPage * 100, visibleLeads.length)} of {visibleLeads.length} lead{leads.length === 1 ? '' : 's'} shown · latest date first.</p></div><div className="whatsapp-directory-actions"><button className="btn-secondary" onClick={() => setShowImportHistory((current) => !current)}>{showImportHistory ? 'Hide import history' : 'Import history'}</button><button className="btn-secondary" onClick={() => { setShowLeadList(false); onViewChange?.('overview'); }}>Close</button></div></div>{showImportHistory && <div className="whatsapp-import-history"><h4>Import history</h4>{imports.length ? imports.map((item) => <article key={item.id}><span><strong>{item.name || 'Unnamed import'}</strong><small>{displayUploadedAt(item.uploadedAt)}</small></span><span>{item.importedCount || 0} new leads</span><span>{item.duplicateCount || 0} duplicates</span></article>) : <p>No named imports yet.</p>}</div>}<input className="whatsapp-lead-search" type="search" value={leadSearch} placeholder="Search name or phone" aria-label="Search leads" onChange={(event) => setLeadSearch(event.target.value)} />{visibleLeads.length ? <><div className="whatsapp-lead-table-scroll"><div className="whatsapp-lead-table"><div className="whatsapp-lead-table-head"><span>Name / mobile</span><span>Serial no.</span><span>Date</span><span>Time</span><span>Status</span></div><div className="whatsapp-lead-rows">{pageLeads.map((lead) => <div className="whatsapp-lead-row" key={lead.id}><span className="whatsapp-lead-avatar">{String(leadDisplayName(lead.name) || 'S').trim().charAt(0).toUpperCase()}</span><span className="whatsapp-lead-copy"><strong>{leadDisplayName(lead.name)}</strong><span>{lead.phone || 'No phone number'}</span>{((lead.duplicateImportCount || 0) > 0 || (leadPhoneCounts.get(phoneKey(lead.phone)) || 0) > 1) && <small className="whatsapp-duplicate-note">Duplicate import ×{Math.max(lead.duplicateImportCount || 0, (leadPhoneCounts.get(phoneKey(lead.phone)) || 1) - 1)}</small>}</span><span className="whatsapp-lead-serial"><strong>#{serialByPhone.get(phoneKey(lead.phone)) || '—'}</strong></span><span className="whatsapp-lead-date"><strong>{displayLeadDate(lead.date)}</strong></span><span className="whatsapp-lead-time"><strong>{displayLeadTime(lead.importTime)}</strong></span><span className={`whatsapp-status ${lead.whatsappOptIn === true ? 'success' : 'warning'}`}>{lead.whatsappOptIn === true ? 'Eligible' : 'Consent needed'}</span>{lead.whatsappOptIn !== true && <button type="button" className="btn-secondary whatsapp-record-consent" disabled={recordingConsentId === lead.id} onClick={() => recordConsent(lead)}>{recordingConsentId === lead.id ? 'Recording…' : 'Record consent'}</button>}</div>)}</div></div></div><div className="whatsapp-lead-pagination"><button className="btn-secondary" disabled={currentPage === 1} onClick={() => setLeadPage(currentPage - 1)}>Previous</button><span>Page {currentPage} of {pageCount}</span><button className="btn-secondary" disabled={currentPage === pageCount} onClick={() => setLeadPage(currentPage + 1)}>Next 100 leads</button></div></> : <div className="admin-empty-state-card"><Users size={28} /><h4>No matching leads</h4><p>Try a different name or phone number.</p></div>}</section>}
-    {open && <section id="whatsapp-campaign-builder" className="admin-panel-section whatsapp-builder whatsapp-campaign-builder"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">New campaign</span><h3>Campaign builder</h3></div><button className="btn-secondary" onClick={() => setOpen(false)}>Cancel</button></div><label>Campaign name<input value={draft.name} placeholder="Green Valley September Launch" onChange={e => setDraft({ ...draft, name: e.target.value })} /></label><label>Audience<select value={draft.audience} onChange={e => { setDraft({ ...draft, audience: e.target.value }); setLastCustomLeadId(null); }}><option value="all">All leads</option><option value="project">Leads from a selected project</option><option value="stage">Leads by lead status</option><option value="custom">Custom selected leads</option></select></label>{draft.audience === 'project' && <label>Project<select value={draft.projectId} onChange={e => setDraft({ ...draft, projectId: e.target.value })}><option value="">Select project</option>{projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>}{draft.audience === 'stage' && <label>Lead status<select value={draft.stage} onChange={e => setDraft({ ...draft, stage: e.target.value })}><option value="">Select status</option>{stages.map(s => <option key={s}>{s}</option>)}</select></label>}{draft.audience === 'custom' && <>
+    {open && <section id="whatsapp-campaign-builder" className="admin-panel-section whatsapp-builder whatsapp-campaign-builder"><div className="admin-panel-section-head"><div><span className="admin-panel-kicker">New campaign</span><h3>Campaign builder</h3></div><button className="btn-secondary" onClick={() => setOpen(false)}>Cancel</button></div><label>Campaign name<input value={draft.name} placeholder="Green Valley September Launch" onChange={e => setDraft({ ...draft, name: e.target.value })} /></label><label>Audience<select value={draft.audience} onChange={e => { setDraft({ ...draft, audience: e.target.value }); setLastCustomLeadId(null); }}><option value="all">All leads</option><option value="project">Leads from a selected project</option><option value="stage">Leads by lead status</option><option value="custom">Custom selected leads</option></select></label>{draft.audience === 'project' && <label>Project<select value={draft.projectId} onChange={e => setDraft({ ...draft, projectId: e.target.value })}><option value="">Select project</option>{projects.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>}{draft.audience === 'stage' && <fieldset className="whatsapp-stage-picker"><legend>Choose lead stages</legend><p>Select one or more stages for this campaign.</p>{stages.map(stage => <label key={stage}><input type="checkbox" checked={draft.stages.includes(stage)} onChange={event => setDraft(current => ({ ...current, stages: event.target.checked ? [...current.stages, stage] : current.stages.filter(value => value !== stage) }))} /><span>{stage}</span><small>{leads.filter(lead => lead.stage === stage && lead.phone && lead.whatsappOptIn === true).length} eligible</small></label>)}</fieldset>}{draft.audience === 'custom' && <>
       <label>Search leads by name or phone number<input type="search" value={customLeadSearch} placeholder="Enter a name or phone number" onChange={(event) => { setCustomLeadSearch(event.target.value); setCustomLeadLimit(100); }} /></label>
+      <div className="whatsapp-custom-lead-filters">
+        <label htmlFor="whatsapp-custom-campaign-filter">WhatsApp campaign
+          <select id="whatsapp-custom-campaign-filter" value={campaignFilterId} onChange={(event) => { setCampaignFilterId(event.target.value); setCampaignRecipientStatuses(new Map()); setCampaignFilterLoading(Boolean(event.target.value)); setCampaignStatusFilter(''); setCustomLeadLimit(100); }}>
+            <option value="">All campaigns</option>
+            {campaigns.map((campaign) => <option key={campaign.id} value={campaign.id}>{campaign.name || campaign.templateName || 'Unnamed campaign'}</option>)}
+          </select>
+        </label>
+        <label htmlFor="whatsapp-custom-status-filter">Message status
+          <select id="whatsapp-custom-status-filter" value={campaignStatusFilter} disabled={!campaignFilterId || campaignFilterLoading} onChange={(event) => { setCampaignStatusFilter(event.target.value); setCustomLeadLimit(100); }}>
+            <option value="">All statuses</option>
+            <option value="SUCCESSFUL">Successful (sent or delivered)</option>
+            <option value="FAILED">Failed</option>
+            <option value="PENDING">Pending or sending</option>
+          </select>
+        </label>
+      </div>
+      {campaignFilterLoading && <p role="status">Loading campaign recipients…</p>}
       <div className="whatsapp-custom-lead-controls">
         <div className="whatsapp-custom-lead-status">
           <p role="status"><strong>{matchingCustomLeads.length}</strong> matching leads · <strong>{draft.customIds.length}</strong> selected · Newest uploads first</p>
@@ -479,7 +568,13 @@ export default function WhatsAppLeadManager({ leads = [], onSuccess, onError, on
         </button>
       )}
     </>}<div className="whatsapp-recipient-count"><Users size={17} /><strong>About {estimate} leads selected</strong><span>Final valid E.164 recipient count is verified server-side.</span></div><label>Approved Meta template<select value={draft.templateId} onChange={e => { setDraft({ ...draft, templateId: e.target.value }); setHeaderMediaUrl(DEFAULT_CAMPAIGN_HEADER_IMAGE); setMediaReady(false); }}><option value="">{templateLoadError || (templatesFromCache ? 'Connecting to Firestore…' : approved.length ? 'Select approved template' : 'No approved templates found')}</option>{templates.map(t => <option key={t.id} value={t.id} disabled={String(t.status || '').toUpperCase() !== 'APPROVED'}>{t.name} · {t.language}{String(t.status || '').toUpperCase() !== 'APPROVED' ? ` · ${t.status || 'Unknown status'}` : ''}</option>)}</select></label><button type="button" className="btn-secondary" disabled={syncingTemplates || !marketingAccessReady} onClick={refreshTemplates}>{syncingTemplates ? 'Refreshing…' : 'Refresh from Meta'}</button>{templateSyncError && <p className="app-error" role="alert">{templateSyncError}</p>}{templates.some(t => String(t.status || '').toUpperCase() !== 'APPROVED') && <p>Templates awaiting approval or otherwise unavailable are shown with their status. Only approved templates can be sent.</p>}{templateLoadError && <p className="app-error" role="alert">{templateLoadError}</p>}{!templateLoadError && templatesFromCache && <p>Waiting for a live Firestore connection. Keep this page online and it will load approved templates automatically.</p>}{!templateLoadError && !templatesFromCache && !approved.length && <p>No approved templates are available in this Firebase project yet.</p>}{selectedTemplate && <WhatsAppTemplatePreview key={selectedTemplate.id} template={selectedTemplate} defaultImageUrl={DEFAULT_CAMPAIGN_HEADER_IMAGE} onMediaChange={setHeaderMediaUrl} onReadyChange={setMediaReady} />}<button className="btn-primary" disabled={saving || !approved.length || !mediaReady} onClick={create}><Send size={17} /> {saving ? 'Queuing…' : 'Confirm and send campaign'}</button></section>}
-    <section className="admin-panel-section whatsapp-recent-campaigns"><div className="admin-panel-section-head"><div><h3>Recent campaigns</h3><p>Progress and delivery results are updated by Meta webhooks.</p></div></div>{campaigns.length ? <div className="whatsapp-campaign-list">{campaigns.map(c => <button type="button" className="whatsapp-campaign-row" key={c.id} onClick={() => onOpenCampaign?.(c.id)} aria-label={`View campaign ${c.name}`}><span><strong>{c.name}</strong><small>{displayDate(c.createdAt)} · {c.templateName}</small></span><span>{c.sentCount || 0}/{c.totalRecipients || 0} sent · {c.deliveredCount || 0} delivered · {c.failedCount || 0} failed</span><span className={`whatsapp-status ${tone(c.status)}`}>{c.status}</span><ChevronRight size={18} /></button>)}</div> : <div className="admin-empty-state-card"><MessageCircle size={28} /><h4>No campaigns yet</h4><p>Start with a small test audience and an approved Meta template.</p></div>}</section>
-    {confirmOpen && <div className="whatsapp-send-confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="whatsapp-send-confirm-title"><section className="whatsapp-send-confirm"><span className="admin-panel-kicker">Final confirmation</span><h2 id="whatsapp-send-confirm-title">Send this campaign?</h2><strong className="whatsapp-send-count">{estimate}</strong><p className="whatsapp-send-count-label">people will receive this WhatsApp message</p><div className="whatsapp-send-summary"><span><b>Campaign</b>{draft.name.trim()}</span><span><b>Audience</b>{draft.audience === 'custom' ? `${draft.customIds.length} selected leads` : draft.audience === 'all' ? 'All eligible leads' : draft.audience === 'project' ? 'Selected project leads' : 'Selected status leads'}</span><span><b>Template</b>{selectedTemplate?.name || 'Approved Meta template'}</span></div>{selectedTemplate && <WhatsAppTemplatePreview key={`confirm-${selectedTemplate.id}`} template={selectedTemplate} headerMediaUrl={headerMediaUrl} />}<div className="whatsapp-send-confirm-actions"><button type="button" className="btn-secondary" disabled={saving} onClick={() => setConfirmOpen(false)}>Go back</button><button type="button" className="btn-primary" disabled={saving} onClick={sendConfirmedCampaign}><Send size={17} /> {saving ? 'Sending…' : `Send to ${estimate} people`}</button></div></section></div>}
+    <section className="admin-panel-section whatsapp-recent-campaigns"><div className="admin-panel-section-head"><div><h3>Recent campaigns</h3><p>Progress and delivery results are updated by Meta webhooks. Completed, failed, or cancelled campaigns can be deleted.</p></div></div>{campaigns.length ? <div className="whatsapp-campaign-list">{campaigns.map((campaign) => {
+      const activeCampaign = ['QUEUED', 'SENDING'].includes(String(campaign.status || '').toUpperCase());
+      return <div className="whatsapp-campaign-row-wrap" key={campaign.id}>
+        <button type="button" className="whatsapp-campaign-row" onClick={() => onOpenCampaign?.(campaign.id)} aria-label={`View campaign ${campaign.name}`}><span><strong>{campaign.name}</strong><small>{displayDate(campaign.createdAt)} · {campaign.templateName}</small></span><span>{campaign.sentCount || 0}/{campaign.totalRecipients || 0} sent · {campaign.deliveredCount || 0} delivered · {campaign.failedCount || 0} failed</span><span className={`whatsapp-status ${tone(campaign.status)}`}>{campaign.status}</span><ChevronRight size={18} /></button>
+        <button type="button" className="whatsapp-campaign-delete btn-secondary" disabled={activeCampaign || deletingCampaignId === campaign.id} title={activeCampaign ? 'Campaigns can be deleted after sending finishes.' : 'Delete campaign'} aria-label={`Delete campaign ${campaign.name || 'Unnamed campaign'}`} onClick={() => deleteCampaign(campaign)}>{deletingCampaignId === campaign.id ? 'Deleting…' : <Trash2 size={16} />}</button>
+      </div>;
+    })}</div> : <div className="admin-empty-state-card"><MessageCircle size={28} /><h4>No campaigns yet</h4><p>Start with a small test audience and an approved Meta template.</p></div>}</section>
+    {confirmOpen && <div className="whatsapp-send-confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="whatsapp-send-confirm-title"><section className="whatsapp-send-confirm"><span className="admin-panel-kicker">Final confirmation</span><h2 id="whatsapp-send-confirm-title">Send this campaign?</h2><strong className="whatsapp-send-count">{estimate}</strong><p className="whatsapp-send-count-label">people will receive this WhatsApp message</p><div className="whatsapp-send-summary"><span><b>Campaign</b>{draft.name.trim()}</span><span><b>Audience</b>{draft.audience === 'custom' ? `${draft.customIds.length} selected leads` : draft.audience === 'all' ? 'All eligible leads' : draft.audience === 'project' ? 'Selected project leads' : `Selected stages: ${draft.stages.join(', ')}`}</span><span><b>Template</b>{selectedTemplate?.name || 'Approved Meta template'}</span></div>{selectedTemplate && <WhatsAppTemplatePreview key={`confirm-${selectedTemplate.id}`} template={selectedTemplate} headerMediaUrl={headerMediaUrl} />}<div className="whatsapp-send-confirm-actions"><button type="button" className="btn-secondary" disabled={saving} onClick={() => setConfirmOpen(false)}>Go back</button><button type="button" className="btn-primary" disabled={saving} onClick={sendConfirmedCampaign}><Send size={17} /> {saving ? 'Sending…' : `Send to ${estimate} people`}</button></div></section></div>}
   </section>;
 }

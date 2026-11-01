@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CHAKAN_MAP_POSITION } from '../../../utils/chakanLocation';
 
 const loadGoogleMapsOnIntent = async () => {
@@ -15,6 +15,8 @@ export default function useBuyerSearch({
   const [homeSearchQuery, setHomeSearchQuery] = useState('');
   const [placeSuggestions, setPlaceSuggestions] = useState([]);
   const [placeSearchError, setPlaceSearchError] = useState('');
+  const [placeSearchLoading, setPlaceSearchLoading] = useState(false);
+  const [placeSearchRetryNonce, setPlaceSearchRetryNonce] = useState(0);
   const [voiceSearchActive, setVoiceSearchActive] = useState(false);
   const placesSessionTokenRef = useRef(null);
 
@@ -23,7 +25,22 @@ export default function useBuyerSearch({
     if (!query) return [];
     return filteredProjects
       .filter((project) => {
-        const haystack = [project.name, project.village, project.taluka, project.developer]
+        const locationAddress = typeof project.location === 'string'
+          ? project.location
+          : project.location?.address;
+        const haystack = [
+          project.name,
+          project.village,
+          project.taluka,
+          project.locality,
+          project.area,
+          project.district,
+          project.locationLabel,
+          project.completeAddress,
+          locationAddress,
+          project.developer,
+          project.developerName
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -37,10 +54,12 @@ export default function useBuyerSearch({
     if (queryText.length < 2) {
       setPlaceSuggestions([]);
       setPlaceSearchError('');
+      setPlaceSearchLoading(false);
       return undefined;
     }
 
     let cancelled = false;
+    setPlaceSearchLoading(true);
     const timeout = window.setTimeout(async () => {
       try {
         await loadGoogleMapsOnIntent();
@@ -49,12 +68,13 @@ export default function useBuyerSearch({
         const response = await AutocompleteSuggestion.fetchAutocompleteSuggestions({
           input: queryText,
           includedRegionCodes: ['in'],
-          locationBias: { center: CHAKAN_MAP_POSITION, radius: 60000 },
+          locationBias: { center: CHAKAN_MAP_POSITION, radius: 50000 },
           sessionToken: placesSessionTokenRef.current
         });
         if (!cancelled) {
           setPlaceSuggestions(response.suggestions.filter((suggestion) => suggestion.placePrediction).slice(0, 5));
           setPlaceSearchError('');
+          setPlaceSearchLoading(false);
         }
       } catch (error) {
         const apiBlocked = String(error?.message || error).includes('blocked');
@@ -64,6 +84,7 @@ export default function useBuyerSearch({
           setPlaceSearchError(apiBlocked
             ? 'Location autocomplete needs Places API (New) enabled for Zinoo.'
             : 'Location suggestions are temporarily unavailable.');
+          setPlaceSearchLoading(false);
         }
       }
     }, 250);
@@ -72,7 +93,12 @@ export default function useBuyerSearch({
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [homeSearchQuery]);
+  }, [homeSearchQuery, placeSearchRetryNonce]);
+
+  const retryPlaceSearch = useCallback(() => {
+    setPlaceSearchError('');
+    setPlaceSearchRetryNonce((current) => current + 1);
+  }, []);
 
   const selectPlaceSuggestion = async (suggestion) => {
     try {
@@ -153,6 +179,8 @@ export default function useBuyerSearch({
     placeSuggestions,
     setPlaceSuggestions,
     placeSearchError,
+    placeSearchLoading,
+    retryPlaceSearch,
     voiceSearchActive,
     searchableProjects,
     selectPlaceSuggestion,

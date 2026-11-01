@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   collection,
   doc,
@@ -11,13 +12,18 @@ import {
   orderBy
 } from 'firebase/firestore';
 import { db, auth } from '../../firebaseConfig';
-import { getSampleDemoLeads } from '../../utils/crmLeadModel';
+import { getSampleDemoLeads, normalizeIndianPhone } from '../../utils/crmLeadModel';
 import LeadTable from './LeadTable';
 import LeadDetailWorkspace from './LeadDetailWorkspace';
 import AddLeadModal from './AddLeadModal';
 import CRMMetricsModal from './CRMMetricsModal';
 import MetaCapiSettings from './MetaCapiSettings';
+import LogCallModal from './LogCallModal';
+import ZinooDialerPreview from '../Finance/ZinooDialerPreview';
+import { syncNativeAuthSession } from '../../services/authSessionService';
 import '../../styles/lead-crm.css';
+
+const NativeDialer = registerPlugin('ZinooDialer');
 
 export default function LeadManagementWorkspace({
   leads: propsLeads = [],
@@ -31,6 +37,49 @@ export default function LeadManagementWorkspace({
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isMetricsModalOpen, setIsMetricsModalOpen] = useState(false);
   const [localLeads, setLocalLeads] = useState(propsLeads);
+  const [dialerLead, setDialerLead] = useState(null);
+  const [showDialerPreview, setShowDialerPreview] = useState(false);
+
+  const handleCallLogged = useCallback(({ leadId, note, followUp, nextFollowUpAt, nextFollowUpReason }) => {
+    setLocalLeads((prev) =>
+      prev.map((item) => {
+        if (item.id !== leadId) return item;
+        const currentNotes = Array.isArray(item.notes) ? item.notes : [];
+        const nextNotes = note ? [note, ...currentNotes] : currentNotes;
+        const currentFollowUps = Array.isArray(item.followUps) ? item.followUps : [];
+        const nextFollowUps = followUp ? [followUp, ...currentFollowUps] : currentFollowUps;
+        return {
+          ...item,
+          notes: nextNotes,
+          followUps: nextFollowUps,
+          ...(nextFollowUpAt ? { nextFollowUpAt, nextFollowUpReason } : {}),
+          updatedAt: new Date().toISOString()
+        };
+      })
+    );
+    onSuccess?.('Call logged and note saved.');
+  }, [onSuccess]);
+
+  const openLeadDialer = useCallback(async (lead) => {
+    if (!lead?.phone) return;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        void syncNativeAuthSession().catch((err) => {
+          console.warn('Background native auth sync skipped:', err);
+        });
+        await NativeDialer.open({
+          number: lead.phone,
+          leadId: lead.id,
+          leadCollection: 'leads',
+          uid: user?.uid || auth.currentUser?.uid || ''
+        });
+        return;
+      } catch (error) {
+        console.warn('Native dialer session could not be launched, opening built-in dialer:', error);
+      }
+    }
+    setDialerLead(lead);
+  }, [user]);
 
   // Sync propsLeads whenever updated
   useEffect(() => {
@@ -97,6 +146,7 @@ export default function LeadManagementWorkspace({
     try {
       const docRef = await addDoc(collection(db, 'leads'), {
         ...leadData,
+        phoneNormalized: normalizeIndianPhone(leadData.phone),
         createdBy: auth.currentUser?.uid || user?.uid || 'admin',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
@@ -170,6 +220,7 @@ export default function LeadManagementWorkspace({
           currentUser={user}
           onBack={handleBackToList}
           onUpdateLead={handleUpdateLead}
+          onOpenDialer={openLeadDialer}
         />
       ) : (
         <LeadTable
@@ -178,6 +229,7 @@ export default function LeadManagementWorkspace({
           leads={localLeads}
           agents={agentsList}
           onSelectLead={handleSelectLead}
+          onOpenDialer={openLeadDialer}
           onOpenAddModal={() => setIsAddModalOpen(true)}
           onOpenMetrics={() => setIsMetricsModalOpen(true)}
           onLoadSampleData={localLeads.length === 0 ? handleLoadSampleData : null}
@@ -201,6 +253,17 @@ export default function LeadManagementWorkspace({
         onClose={() => setIsMetricsModalOpen(false)}
         leads={localLeads}
       />
+      {dialerLead && (
+        <ZinooDialerPreview
+          key={`${dialerLead.id}:${dialerLead.phone}`}
+          initialNumber={dialerLead.phone}
+          initialLead={dialerLead}
+          leads={localLeads}
+          currentUser={user}
+          onCallLogged={handleCallLogged}
+          onClose={() => setDialerLead(null)}
+        />
+      )}
     </div>
   );
 }

@@ -123,6 +123,10 @@ Callable CORS origins are `https://flinok.in`, `https://druvio.web.app`, `http:/
 - Google Maps and separate layouts: [ADR-005](./decisions/005-google-maps-and-layouts.md)
 - Display schema compatibility: [ADR-006](./decisions/006-property-display-schema.md)
 
+## Native Android dialer
+
+The existing Capacitor Android app now contains the native Zinoo Dialer. It uses Android Telecom for SIM/eSIM calls and Firebase callables for CRM matching, explicit unmatched-lead creation, idempotent call recording, and private history deletion. Offline metadata is encrypted in a Keystore-backed outbox and retried by WorkManager. The Finance workspace and property lead timeline read the caller's synchronized activities. See [Zinoo Dialer](./features/zinoo-dialer.md) for data mapping, permissions, local build steps, and release verification.
+
 ## Architecture TODOs
 
 - TODO: Decide whether to remove Leaflet/`BuyerMap.jsx`.

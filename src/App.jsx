@@ -33,14 +33,19 @@ import { ensureUserDoc } from './utils/authUser';
 import { authTrace, sanitizeAuthDiagnosticMessage } from './utils/authDiagnostics';
 import { applyApplicationSeoState } from './utils/seoMetadata';
 import { getProjectRoutePath, getProjectRouteSlug } from './utils/projectRoute';
+import { getFlatListingRouteId } from './utils/flatListings';
+import { createFlatListing } from './services/flatListingService';
 import { trackLead } from './utils/metaPixel';
-import { requestNotificationPermissionOnce } from './services/pushNotifications';
-import { logoutUser, MANAGED_SELLER_CONTEXT_KEY } from './services/authSessionService';
+import { requestNotificationPermissionOnce, syncBuyerPushDevice, trackPendingPushOpen } from './services/pushNotifications';
+import { logoutUser, MANAGED_SELLER_CONTEXT_KEY, syncNativeAuthSession } from './services/authSessionService';
+import timeTrackingService from './services/timeTrackingService';
 import UpdateReady from './updates/UpdateReady';
 import NativeUpdateNotice from './updates/NativeUpdateNotice';
+import ElapsedCounter from './components/ElapsedCounter';
 
 const BuyerApp = lazy(() => import('./components/BuyerApp'));
 const SellerDashboard = lazy(() => import('./components/SellerDashboard'));
+const FinanceWorkspace = lazy(() => import('./components/Finance/FinanceWorkspace'));
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
 const LoginScreen = lazy(() => import('./components/LoginScreen'));
 const ProfileDropdown = lazy(() => import('./components/ProfileDropdown'));
@@ -54,19 +59,31 @@ const markStartup = (name) => {
 };
 
 function StartupLoading() {
-  return <main role="status" aria-label="Loading" style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', background: '#f8fafc' }}>
-    <i aria-hidden="true" style={{ width: 30, height: 30, border: '3px solid #dbeafe', borderTopColor: '#2563eb', borderRadius: '50%', animation: 'zinoo-loading-spin .7s linear infinite' }} />
-  </main>;
+  if (!isNativePlatform) return null;
+
+  return (
+    <div className="zinoo-splash-stage" role="status" aria-label="Loading Zinoo">
+      <div className="zinoo-splash-stage-inner">
+        <img src="/zinoo-splash.png" className="zinoo-splash-img" alt="Zinoo Loading Screen" />
+        <div className="progress-shimmer-overlay" aria-hidden="true">
+          <div className="progress-shimmer-beam" />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function LaunchSplash() {
-  return <main className="zinoo-launch-splash" aria-label="Zinoo is starting">
-    <div className="zinoo-launch-splash-brand">
-      <img src="/brand/zinoo-logo.png" alt="Zinoo" />
-      <i aria-hidden="true" />
-      <p>FIND <span aria-hidden="true">•</span> COMPARE <span aria-hidden="true">•</span> DECIDE</p>
+  return (
+    <div className="zinoo-splash-stage" role="status" aria-label="Zinoo is starting">
+      <div className="zinoo-splash-stage-inner">
+        <img src="/zinoo-splash.png" className="zinoo-splash-img" alt="Zinoo Loading Screen" />
+        <div className="progress-shimmer-overlay" aria-hidden="true">
+          <div className="progress-shimmer-beam" />
+        </div>
+      </div>
     </div>
-  </main>;
+  );
 }
 
 const collections = ['projects', 'leads', 'visits', 'cashbacks', 'notifications'];
@@ -133,16 +150,35 @@ function App() {
   const [pendingLead, setPendingLead] = useState(null);
   const [publicProjects, setPublicProjects] = useState(() => readStartupCache('public-projects', []));
   const [publicProjectsReady, setPublicProjectsReady] = useState(false);
+  const [publicProjectsError, setPublicProjectsError] = useState('');
+  const [publicProjectsRetryNonce, setPublicProjectsRetryNonce] = useState(0);
+  const [publicOfficeLocations, setPublicOfficeLocations] = useState(() => {
+    const cachedOffices = readStartupCache('public-office-locations', []);
+    return Array.isArray(cachedOffices) ? cachedOffices : [];
+  });
   const [routePathname, setRoutePathname] = useState(() => window.location.pathname);
   const [routeProject, setRouteProject] = useState(null);
   const [routeProjectStatus, setRouteProjectStatus] = useState('idle');
   const [deletionNotice, setDeletionNotice] = useState('');
+  const [adminPageMeta, setAdminPageMeta] = useState({ title: 'Dashboard', description: 'Review pending work and monitor the marketplace.' });
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [collectionReady, setCollectionReady] = useState({ projects: false, leads: false, visits: false, cashbacks: false, notifications: false });
+  const [projectDataError, setProjectDataError] = useState('');
+  const [projectDataRetryNonce, setProjectDataRetryNonce] = useState(0);
   const [data, setData] = useState(() => ({
     projects: readStartupCache('projects', []),
     leads: [], visits: [], cashbacks: [], notifications: []
   }));
+  const retryPublicProjects = () => {
+    setPublicProjectsError('');
+    setPublicProjectsReady(false);
+    setPublicProjectsRetryNonce((current) => current + 1);
+  };
+  const retryProjectData = () => {
+    setProjectDataError('');
+    setCollectionReady((current) => ({ ...current, projects: false }));
+    setProjectDataRetryNonce((current) => current + 1);
+  };
   const restoredManagedSellerRef = useRef(false);
   const pendingLeadSubmissionRef = useRef(false);
 
@@ -182,7 +218,37 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    // Track screen changes based on route
+    const pathname = window.location.pathname;
+    let screenName = 'unknown';
+    
+    if (pathname.startsWith('/admin')) {
+      screenName = 'admin_panel';
+      if (pathname.includes('/leads')) screenName = 'admin_leads_crm';
+      else if (pathname.includes('/properties')) screenName = 'admin_properties';
+      else if (pathname.includes('/sellers')) screenName = 'admin_sellers';
+      else if (pathname.includes('/buyers')) screenName = 'admin_buyers';
+      else if (pathname.includes('/weekly_outcomes')) screenName = 'admin_weekly_outcomes';
+    } else if (pathname.startsWith('/seller')) {
+      screenName = 'seller_dashboard';
+    } else if (pathname.startsWith('/property/')) {
+      screenName = 'property_details';
+    } else if (pathname === '/') {
+      screenName = 'buyer_home';
+    } else if (pathname.includes('/map')) {
+      screenName = 'buyer_map';
+    } else if (pathname.includes('/saved')) {
+      screenName = 'buyer_saved';
+    } else if (pathname.includes('/support')) {
+      screenName = 'buyer_support';
+    }
+    
+    timeTrackingService.trackScreen(screenName);
+  }, [routePathname]);
+
   const routeSlug = getProjectRouteSlug(routePathname);
+  const routeFlatId = getFlatListingRouteId(routePathname);
   useEffect(() => {
     const onPopState = () => setRoutePathname(window.location.pathname);
     window.addEventListener('popstate', onPopState);
@@ -195,6 +261,12 @@ function App() {
     if (window.location.pathname !== path) {
       window.history[replace ? 'replaceState' : 'pushState']({}, '', path);
     }
+    setRoutePathname(path);
+  }, []);
+
+  const navigateFlatRoute = useCallback((listingId = '') => {
+    const path = listingId === null ? '/' : listingId ? `/flats/${encodeURIComponent(listingId)}` : '/flats';
+    if (window.location.pathname !== path) window.history.pushState({}, '', path);
     setRoutePathname(path);
   }, []);
 
@@ -230,11 +302,24 @@ function App() {
 
   useEffect(() => {
     if (!authReady || !user) return;
-    requestNotificationPermissionOnce().catch((permissionError) => {
-      if (import.meta.env.DEV) {
-        console.error('[Druvio FCM] Notification permission flow failed.', permissionError);
+    let active = true;
+    const syncSignedInDevice = async () => {
+      try {
+        await requestNotificationPermissionOnce();
+        if (!active) return;
+        let savedProjectIds = [];
+        try {
+          const saved = JSON.parse(window.localStorage.getItem(`saved-projects:${user.uid}`) || '[]');
+          if (Array.isArray(saved)) savedProjectIds = saved.filter((id) => typeof id === 'string');
+        } catch { /* A damaged local preference cache must not block notification setup. */ }
+        await syncBuyerPushDevice(savedProjectIds);
+        await trackPendingPushOpen();
+      } catch (permissionError) {
+        if (import.meta.env.DEV) console.error('[Druvio FCM] Notification setup failed.', permissionError);
       }
-    });
+    };
+    void syncSignedInDevice();
+    return () => { active = false; };
   }, [authReady, user]);
 
   useEffect(() => {
@@ -272,7 +357,7 @@ function App() {
 
   const handleViewChange = useCallback((nextView) => {
     if (!permissions) return;
-    const resolvedView = canAccessView(permissions, nextView)
+    const resolvedView = (nextView === 'finance' && Boolean(user?.uid)) || canAccessView(permissions, nextView)
       ? nextView
       : getDefaultView(permissions);
 
@@ -283,7 +368,7 @@ function App() {
       if (resolvedView !== 'seller') setSelectedSeller(null);
     });
     if (resolvedView !== 'seller') window.sessionStorage.removeItem(MANAGED_SELLER_CONTEXT_KEY);
-  }, [permissions]);
+  }, [permissions, user]);
 
   const handleAccountDeleted = useCallback((message) => {
     setDeletionNotice(message || 'Your account and associated data have been permanently deleted.');
@@ -327,7 +412,7 @@ function App() {
       authDomain: auth.config.authDomain,
       currentUserPresent: Boolean(auth.currentUser),
       redirectPending: !Capacitor.isNativePlatform(),
-      requestedPersistence: ['localStorage']
+      requestedPersistence: ['indexedDB', 'localStorage']
     });
 
     const unsubscribeAuth = onAuthStateChanged(auth, (nextUser) => {
@@ -356,6 +441,17 @@ function App() {
       if (!disposed) setAuthReady(true);
       markStartup('auth-resolved');
       setUser(nextUser);
+      if (nextUser && Capacitor.isNativePlatform()) {
+        void syncNativeAuthSession(nextUser).catch((syncError) => {
+          console.error('[Zinoo Auth] Native session sync failed', {
+            code: syncError?.code || 'unknown',
+            message: syncError?.message || 'The native dialer session could not be prepared.'
+          });
+        });
+      }
+      if (nextUser) {
+        timeTrackingService.setUserId(nextUser.uid);
+      }
       if (!nextUser) {
         setShowLogin(false);
         setProfileData(null);
@@ -535,6 +631,8 @@ function App() {
 
   useEffect(() => {
     if (!authReady) return undefined;
+    setPublicProjectsError('');
+    setPublicProjectsReady(false);
     const publicProjectsQuery = query(
       collection(db, 'publicProjects'),
       where('publicVisibility', '==', true),
@@ -549,14 +647,46 @@ function App() {
       });
       setPublicProjects(projects);
       setPublicProjectsReady(true);
+      setPublicProjectsError('');
+      if (import.meta.env.DEV) {
+        console.info('[Zinoo Buyer Projects] public snapshot received', {
+          snapshotCount: snapshot.size,
+          mappedCount: projects.length,
+          activeCount: projects.filter((project) => project.status === PROPERTY_STATUS.ACTIVE).length,
+          cacheUpdatedAt: new Date().toISOString()
+        });
+      }
       markStartup('public-projects-ready');
       writeStartupCache('public-projects', projects);
     }, (publicProjectsError) => {
       console.error('[Zinoo Firestore] public project listener failed', publicProjectsError);
       setPublicProjectsReady(true);
-      if (navigator.onLine) setError('Public projects are temporarily unavailable. Please try again.');
+      setPublicProjectsError(navigator.onLine
+        ? 'We couldn’t load live properties. Check your connection and try again.'
+        : 'You appear to be offline. Reconnect and try loading properties again.');
     });
-  }, [authReady, user]);
+  }, [authReady, user, publicProjectsRetryNonce]);
+
+  useEffect(() => onSnapshot(collection(db, 'publicOfficeLocations'), (snapshot) => {
+    const locations = snapshot.docs.map((item) => {
+      const office = item.data();
+      return {
+        id: item.id,
+        latitude: office.latitude,
+        longitude: office.longitude,
+        ...(typeof office.address === 'string' && office.address.trim() ? { address: office.address } : {})
+      };
+    }).filter((office) => (
+      typeof office.latitude === 'number' && Number.isFinite(office.latitude)
+      && office.latitude >= -90 && office.latitude <= 90
+      && typeof office.longitude === 'number' && Number.isFinite(office.longitude)
+      && office.longitude >= -180 && office.longitude <= 180
+    ));
+    setPublicOfficeLocations(locations);
+    writeStartupCache('public-office-locations', locations);
+  }, (publicOfficesError) => {
+    console.error('[Zinoo Firestore] public office location listener failed', publicOfficesError);
+  }), []);
 
   useEffect(() => {
     if (!authReady) return;
@@ -587,6 +717,7 @@ function App() {
 
   useEffect(() => {
     if (!authReady || !user || !permissions || auth.currentUser?.uid !== user.uid) return undefined;
+    setProjectDataError('');
 
     const sourceFor = (name) => {
       const ref = collection(db, name);
@@ -601,7 +732,15 @@ function App() {
       // Primary admin view keeps global access.
       if (permissions.admin && currentView === 'admin') {
         // The lead directory, totals, and import deduplication need the full live list.
+        if (name === 'notifications') return query(ref, where('recipientId', 'in', [user.uid, 'admins']), limit(500));
         return name === 'leads' ? ref : query(ref, limit(500));
+      }
+
+      // Finance CRM owns its own separately authorized collections. Retain
+      // only the signed-in account's notification subscription here.
+      if (currentView === 'finance') {
+        if (name === 'notifications') return query(ref, where('recipientId', '==', user.uid));
+        return query(ref, where('createdBy', '==', user.uid));
       }
 
       // Buyer mode reuses the existing buyer app with active listings plus the
@@ -627,7 +766,11 @@ function App() {
         if (name === 'leads' || name === 'visits' || name === 'cashbacks') return `where(projectOwnerId == ${selectedSeller.id})`;
         return 'unfiltered';
       }
-      if (permissions.admin && currentView === 'admin') return name === 'leads' ? 'unfiltered' : 'limit(500)';
+      if (permissions.admin && currentView === 'admin') {
+        if (name === 'notifications') return `where(recipientId in [${user.uid}, admins]), limit(500)`;
+        return name === 'leads' ? 'unfiltered' : 'limit(500)';
+      }
+      if (currentView === 'finance') return name === 'notifications' ? `where(recipientId == ${user.uid})` : `where(createdBy == ${user.uid})`;
       if (currentView === 'buyer') {
         if (name === 'projects') return `where(status == ${PROPERTY_STATUS.ACTIVE})`;
         if (name === 'notifications') return `where(recipientId == ${user.uid})`;
@@ -677,16 +820,32 @@ function App() {
         }
         setData((current) => ({ ...current, [name]: records }));
         setCollectionReady((current) => ({ ...current, [name]: true }));
+        if (name === 'projects') setProjectDataError('');
         if (name !== 'projects' || currentView === 'buyer') {
           writeStartupCache(name === 'projects' ? 'projects' : `${user.uid}:${name}`, records);
         }
       }, (firestoreError) => {
         const detail = { code: firestoreError?.code || 'unknown', message: firestoreError?.message || String(firestoreError) };
         console.error('[Zinoo Firestore] listener failed', { projectId: firebaseProjectId, path, filters, uid: user.uid, ...detail, error: firestoreError });
-        if (navigator.onLine) setError(`Firestore ${path} sync failed [${detail.code}]: ${detail.message}`);
+        if (name === 'projects') {
+          setCollectionReady((current) => ({ ...current, projects: true }));
+          setProjectDataError(navigator.onLine
+            ? 'We couldn’t load the latest properties. Check your connection and try again.'
+            : 'You appear to be offline. Reconnect and try loading properties again.');
+        } else if (navigator.onLine) {
+          setError(`Firestore ${path} sync failed [${detail.code}]: ${detail.message}`);
+        }
       });
       unsubscribers.push(unsubscribe);
     };
+
+    if (currentView === 'finance') {
+      startListener('notifications');
+      return () => {
+        disposed = true;
+        unsubscribers.forEach((unsubscribe) => unsubscribe());
+      };
+    }
 
     startListener('projects');
     const cancelDeferredListeners = scheduleIdleWork(() => {
@@ -698,7 +857,7 @@ function App() {
       cancelDeferredListeners();
       unsubscribers.forEach((unsubscribe) => unsubscribe());
     };
-  }, [authReady, user, permissions, currentView, selectedSeller]);
+  }, [authReady, user, permissions, currentView, selectedSeller, projectDataRetryNonce]);
 
   const createRecord = async (name, record) => {
     try {
@@ -782,6 +941,19 @@ function App() {
       publishedAt: null
     });
   };
+  const addFlatListing = async ({ values, listingId, ownerId }) => {
+    const adminCreatingForSeller = Boolean(permissions?.admin && currentView === 'seller');
+    let authorizedOwnerId = user.uid;
+    if (adminCreatingForSeller) {
+      if (!selectedSeller?.id || ownerId !== selectedSeller.id) {
+        throw new Error('Choose the approved seller account that will own this flat listing.');
+      }
+      authorizedOwnerId = selectedSeller.id;
+    } else if (ownerId !== user.uid) {
+      throw new Error('You can only create a flat listing for your own account.');
+    }
+    return createFlatListing({ values, listingId, ownerId: authorizedOwnerId, actorId: user.uid, isAdmin: Boolean(permissions?.admin) });
+  };
   const updateProject = (project) => updateRecord('projects', project.id, project);
   const updateCashbackStatus = async (id, status) => {
     await updateRecord('cashbacks', id, { status });
@@ -832,29 +1004,13 @@ function App() {
   }, [selectedSeller]);
 
   if (launchSplashVisible) return <LaunchSplash />;
-  // Android requires a restored or newly authenticated session before browsing.
-  // Wait for Firebase first so returning users never flash the login screen.
-  if (Capacitor.getPlatform() === 'android') {
-    if (!authReady) return <StartupLoading />;
-    if (!user) {
-      return (
-        <>
-          {!isOnline && <div className="offline-indicator">Offline</div>}
-          {error && <div className="app-error" role="alert">{error}</div>}
-          <Suspense fallback={<StartupLoading />}>
-            <UpdateReady><LoginScreen presentation="screen" /></UpdateReady>
-          </Suspense>
-          <div id="recaptcha-container" />
-        </>
-      );
-    }
-    if (profileStatus !== 'ready' && profileStatus !== 'error') return <StartupLoading />;
-  }
-  // The buyer map is public. Keep it rendering while a signed-in account's
+  if (!authReady) return <StartupLoading />;
+
+  // The buyer experience is public. Keep it rendering while a signed-in account's
   // private profile or Firebase session is loading, so map tiles do not wait
   // for either request.
   const profilePending = Boolean(user) && profileStatus !== 'ready' && profileStatus !== 'error';
-  if (!authReady || !user || profilePending) {
+  if (!user) {
     const requireAuthentication = (intent = null) => {
       if (user) return;
       if (intent) window.sessionStorage.setItem('zinooPendingAuthenticatedAction', JSON.stringify(intent));
@@ -869,25 +1025,33 @@ function App() {
           <section className="live-app-content">
             <Suspense fallback={<StartupLoading />}>
             <BuyerErrorBoundary>
-              <BuyerApp
-                projects={publicProjects}
-                leads={[]}
-                visits={[]}
-                cashbacks={[]}
-                notifications={[]}
-                user={null}
-                buyerProfile={null}
-                permissions={null}
-                currentView="buyer"
-                isDarkMode={isDarkMode}
-                onThemeToggle={toggleTheme}
-                projectsLoading={!publicProjectsReady && publicProjects.length === 0}
-                onRequireAuth={requireAuthentication}
-                routeProject={routeProject}
-                routeStatus={routeProjectStatus}
-                routeSlug={routeSlug}
-                onProjectRouteChange={navigateProjectRoute}
-              />
+              <UpdateReady>
+                <BuyerApp
+                  projects={publicProjects}
+                  offices={publicOfficeLocations}
+                  leads={[]}
+                  visits={[]}
+                  cashbacks={[]}
+                  notifications={[]}
+                  user={null}
+                  buyerProfile={null}
+                  permissions={null}
+                  currentView="buyer"
+                  isDarkMode={isDarkMode}
+                  onThemeToggle={toggleTheme}
+                  projectsLoading={!publicProjectsReady && publicProjects.length === 0}
+                  projectsError={publicProjectsError}
+                  onRetryProjects={retryPublicProjects}
+                  onRequireAuth={requireAuthentication}
+                  routeProject={routeProject}
+                  routeStatus={routeProjectStatus}
+                  routeSlug={routeSlug}
+                  onProjectRouteChange={navigateProjectRoute}
+                  routePathname={routePathname}
+                  routeFlatId={routeFlatId}
+                  onFlatRouteChange={navigateFlatRoute}
+                />
+              </UpdateReady>
             </BuyerErrorBoundary>
             </Suspense>
           </section>
@@ -914,6 +1078,7 @@ function App() {
       </main>
     );
   }
+  if (profilePending) return <StartupLoading />;
   if (profileStatus === 'error') {
     return (
       <main className="login-screen">
@@ -959,6 +1124,7 @@ function App() {
       <AdminPanel
         cashbacks={data.cashbacks}
         leads={data.leads}
+        notifications={data.notifications}
         projects={data.projects}
         updateProject={updateProject}
         user={authenticatedProfile}
@@ -974,6 +1140,7 @@ function App() {
         onViewChange={handleViewChange}
         onCustomerSupport={handleCustomerSupport}
         onBackToAdmin={handleBackToAdmin}
+        onPageMetaChange={setAdminPageMeta}
       />
     )
     : currentView === 'seller'
@@ -983,6 +1150,7 @@ function App() {
             <AdminPanel
               cashbacks={data.cashbacks}
               leads={data.leads}
+              notifications={data.notifications}
               projects={data.projects}
               updateProject={updateProject}
               user={authenticatedProfile}
@@ -999,6 +1167,7 @@ function App() {
               onViewChange={handleViewChange}
               onCustomerSupport={handleCustomerSupport}
               onBackToAdmin={handleBackToAdmin}
+              onPageMetaChange={setAdminPageMeta}
             />
           )
           : (
@@ -1009,6 +1178,7 @@ function App() {
               user={authenticatedProfile}
               updateProject={updateProject}
               addProject={addProject}
+              addFlatListing={addFlatListing}
               isAdminView={Boolean(permissions?.admin && selectedSeller)}
               selectedSeller={selectedSeller}
               onBackToAdmin={handleBackToAdmin}
@@ -1023,10 +1193,13 @@ function App() {
             />
           )
       )
-      : (
+      : currentView === 'finance'
+        ? <FinanceWorkspace user={authenticatedProfile} permissions={permissions} onViewChange={handleViewChange} isDarkMode={isDarkMode} onThemeToggle={toggleTheme} />
+        : (
         <BuyerErrorBoundary>
           <BuyerApp
             {...data}
+            offices={publicOfficeLocations}
             cashbacks={scopedCashbacks(data.cashbacks, 'buyer', user.uid)}
             user={authenticatedProfile}
             buyerProfile={profileData}
@@ -1043,11 +1216,16 @@ function App() {
             onBackToAdmin={handleBackToAdmin}
             selectedSeller={selectedSeller}
             projectsLoading={!collectionReady.projects && data.projects.length === 0}
+            projectsError={projectDataError}
+            onRetryProjects={retryProjectData}
             onAccountDeleted={handleAccountDeleted}
             routeProject={routeProject}
             routeStatus={routeProjectStatus}
             routeSlug={routeSlug}
             onProjectRouteChange={navigateProjectRoute}
+            routePathname={routePathname}
+            routeFlatId={routeFlatId}
+            onFlatRouteChange={navigateFlatRoute}
           />
         </BuyerErrorBoundary>
       );
@@ -1069,6 +1247,7 @@ function App() {
       {currentView !== 'buyer' && currentView !== 'seller' && (
         <header className="live-app-header">
           <div className="brand-lockup"><img src="/brand/zinoo-logo.png" alt="Zinoo"/><span>{headerViewLabel}</span></div>
+          {currentView === 'admin' && <div className="admin-global-page-heading"><strong>{adminPageMeta.title}</strong><span>{adminPageMeta.description}</span></div>}
           <Suspense fallback={<div className="startup-profile-skeleton" aria-hidden="true" />}><ProfileDropdown
             user={authenticatedProfile}
             onThemeToggle={toggleTheme}
@@ -1090,6 +1269,7 @@ function App() {
         </Suspense>
       </section>
       <NativeUpdateNotice />
+      {currentView === 'admin' && <ElapsedCounter />}
     </main>
   );
 }

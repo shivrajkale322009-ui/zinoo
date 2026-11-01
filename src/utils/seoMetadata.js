@@ -1,7 +1,7 @@
-const PUBLIC_TITLE = 'Zinoo | Verified Plots & Residential Projects in Chakan';
-const PUBLIC_DESCRIPTION = 'Explore verified residential plots and plotted projects in Chakan with Zinoo. Compare locations, prices, plot sizes and project details.';
+const PUBLIC_TITLE = 'Zinoo | Verified Plots for Sale in Chakan, Pune';
+const PUBLIC_DESCRIPTION = 'Find verified residential plots and plotted projects for sale in Chakan, Pune. Compare prices, locations, plot sizes and project details on Zinoo.';
 const PUBLIC_URL = 'https://zinoo.in/';
-const PUBLIC_IMAGE = 'https://zinoo.in/zinoo-home-hero.webp';
+const PUBLIC_IMAGE = 'https://zinoo.in/property-hero-default.png';
 
 const upsertMeta = (selector, attributes) => {
   let element = document.head.querySelector(selector);

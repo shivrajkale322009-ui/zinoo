@@ -5,6 +5,7 @@
  */
 
 :root {
+  --app-safe-top: env(safe-area-inset-top, 0px);
   /* Color: neutral surfaces and text hierarchy */
   --ds-white: #ffffff;
   --ds-neutral-25: #fcfcfd;
@@ -202,6 +203,10 @@
 @media (max-width: 768px) {
   .buyer-map-first-root:is(.buyer-screen-home, .buyer-screen-map, .buyer-screen-cashback)
   .buyer-workspace-header.desktop-header.buyer-unified-search-header {
+    position: fixed !important;
+    top: calc(14px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px)))) !important;
+    right: 12px !important;
+    left: 12px !important;
     height: 48px;
     min-height: 48px;
     align-items: center;
@@ -211,6 +216,7 @@
     border-radius: 24px;
     background: #fff;
     box-shadow: 0 4px 14px rgba(15, 23, 42, .1);
+    z-index: 100;
   }
 
   .buyer-map-first-root:is(.buyer-screen-home, .buyer-screen-map, .buyer-screen-cashback)
@@ -226,7 +232,7 @@
   .buyer-map-first-root:is(.buyer-screen-home, .buyer-screen-map, .buyer-screen-cashback)
   .buyer-unified-search-header .zinoo-search-bar.buyer-workspace-search:focus-within {
     align-items: center;
-    gap: 16px;
+    gap: 10px;
     padding: 0;
     border: 0 !important;
     border-radius: 0 !important;
@@ -256,13 +262,16 @@
   .buyer-map-first-root:is(.buyer-screen-home, .buyer-screen-map, .buyer-screen-cashback)
   .buyer-unified-search-header .zinoo-search-bar.buyer-workspace-search > input[type="search"] {
     align-self: center;
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
     height: 48px !important;
     min-height: 0;
     margin: 0;
     padding: 2px 0 0 !important;
     position: static;
     color: #64748b;
-    font-size: 12px !important;
+    font-size: 13px !important;
     font-weight: 500;
     line-height: 18px;
     letter-spacing: -.01em;
@@ -276,7 +285,7 @@
     height: 40px;
     flex: 0 0 auto;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     margin: 0;
   }
 
@@ -290,11 +299,11 @@
   .buyer-unified-search-header .buyer-header-account-actions .profile-trigger,
   .buyer-map-first-root:is(.buyer-screen-home, .buyer-screen-map, .buyer-screen-cashback)
   .buyer-unified-search-header .buyer-header-account-actions .profile-avatar {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
-    flex: 0 0 40px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    flex: 0 0 36px;
     margin: 0;
   }
 
@@ -450,8 +459,9 @@
 
 @media (max-width: 768px) {
   .buyer-map-first-root .buyer-workspace-header.desktop-header.buyer-unified-search-header {
-    right: 8px;
-    left: 8px;
+    top: calc(14px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px))));
+    right: 12px;
+    left: 12px;
   }
 }
 
@@ -861,12 +871,12 @@ svg { flex: 0 0 auto; }
   }
 
   .buyer-map-first-root .buyer-mobile-nav.m3-bottom-navigation .buyer-mobile-nav-btn.active {
-    color: var(--brand-primary, #2563eb) !important;
+    color: var(--buyer-primary, #059669) !important;
     font-weight: 600;
   }
 
   .buyer-map-first-root .buyer-mobile-nav.m3-bottom-navigation .buyer-mobile-nav-btn:focus-visible {
-    outline: 2px solid var(--brand-primary, #2563eb);
+    outline: 2px solid var(--buyer-primary, #059669);
     outline-offset: -4px;
   }
 
@@ -876,6 +886,7 @@ svg { flex: 0 0 auto; }
   }
 
   .buyer-map-first-root.buyer-screen-home .buyer-home-screen {
+    padding-top: calc(72px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px))));
     padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -1167,8 +1178,16 @@ svg { flex: 0 0 auto; }
     line-height: 1.05;
   }
 
+  .buyer-map-first-root.buyer-screen-home .buyer-panel-search-row {
+    position: sticky;
+    top: calc(66px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px))));
+    z-index: 40;
+    background: var(--zinoo-canvas, var(--color-buyer-background, #f8fafc));
+    padding: 6px 0 8px;
+  }
+
   .buyer-map-first-root.buyer-screen-home .buyer-panel-search-row + .buyer-featured-projects-section {
-    margin-top: -8px;
+    margin-top: 0;
   }
 }
 
@@ -1252,7 +1271,7 @@ svg { flex: 0 0 auto; }
   }
 
   .buyer-map-first-root.buyer-screen-saved .buyer-saved-screen {
-    padding: 32px 32px 40px;
+    padding: 32px 32px 32px;
   }
 
   .buyer-map-first-root.buyer-screen-support .buyer-support-screen {
@@ -1272,5 +1291,329 @@ svg { flex: 0 0 auto; }
 
   .buyer-map-first-root.buyer-screen-cashback .buyer-cashback-screen {
     top: calc(var(--buyer-shell-top) + 16px);
+  }
+
+  .buyer-desktop-transaction-type-panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 25;
+    width: 184px;
+    overflow: hidden;
+    padding: 5px;
+    border: 1px solid #dbe4ef;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, .16);
+  }
+
+  .buyer-desktop-transaction-type-panel button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 10px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: #475569;
+    font: 600 12px var(--font-body);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .buyer-desktop-transaction-type-panel button:hover,
+  .buyer-desktop-transaction-type-panel button.active {
+    background: #eff6ff;
+    color: #1d4ed8;
+  }
+
+  .buyer-desktop-transaction-type-panel button.active .buyer-property-type-radio {
+    border-color: #2563eb;
+  }
+
+  .buyer-desktop-transaction-type-panel button.active .buyer-property-type-radio i {
+    width: 7px;
+    height: 7px;
+  }
+}
+
+/* Home mobile layout authority: keep search, filters, feed, and navigation on one viewport grid. */
+@media (max-width: 768px) {
+  .buyer-experience {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    min-width: 0;
+    max-width: none;
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+    background: #f8fafc;
+  }
+
+  .buyer-experience .live-app-content {
+    width: 100%;
+    max-width: none;
+    min-height: 100dvh;
+    background: #f8fafc;
+  }
+
+  .buyer-map-first-root.buyer-screen-home {
+    --buyer-mobile-left-inset: max(16px, env(safe-area-inset-left, 0px));
+    --buyer-mobile-right-inset: max(16px, env(safe-area-inset-right, 0px));
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #f8fafc;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-workspace-header.desktop-header.buyer-unified-search-header {
+    position: relative !important;
+    z-index: auto;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    box-sizing: border-box;
+    width: 100%;
+    height: 60px;
+    min-height: 60px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-home-screen {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: calc(8px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px)))) var(--buyer-mobile-right-inset) calc(76px + env(safe-area-inset-bottom, 0px)) var(--buyer-mobile-left-inset);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: #f8fafc;
+    scroll-padding-top: calc(8px + var(--app-safe-top, var(--android-release-status-bar-inset, env(safe-area-inset-top, 0px))));
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-primary-screen-inner,
+  .buyer-map-first-root.buyer-screen-home .buyer-side-panel-content {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline: 0;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-panel-search-row {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    z-index: auto;
+    top: auto;
+    gap: 4px;
+    margin-left: calc(0px - var(--buyer-mobile-left-inset));
+    margin-right: calc(0px - var(--buyer-mobile-right-inset));
+    padding: 6px 0 8px;
+    background: #f8fafc;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-filter-chips,
+  .buyer-map-first-root.buyer-screen-home .buyer-quick-filter-presets {
+    box-sizing: border-box;
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin: 0;
+    padding: 0 var(--buyer-mobile-right-inset) 2px var(--buyer-mobile-left-inset);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-inline: contain;
+    scroll-behavior: smooth;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-filter-chips::-webkit-scrollbar,
+  .buyer-map-first-root.buyer-screen-home .buyer-quick-filter-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-filter-shortcut,
+  .buyer-map-first-root.buyer-screen-home .buyer-quick-preset {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-filter-shortcut {
+    min-width: max-content;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-quick-preset {
+    min-height: 40px;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-mobile-nav.m3-bottom-navigation {
+    position: fixed;
+    z-index: 120;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 100vw;
+    max-width: none;
+    margin: 0;
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    transform: none;
+  }
+}
+
+/* Home typography: editorial headings and prices, clear UI copy. */
+.buyer-map-first-root.buyer-screen-home .buyer-home-title,
+.buyer-map-first-root.buyer-screen-home .buyer-primary-screen-heading h1,
+.buyer-map-first-root.buyer-screen-home .zinoo-home-hero h1,
+.buyer-map-first-root.buyer-screen-home .buyer-panel-section-head h4,
+.buyer-map-first-root.buyer-screen-home .buyer-home-recommendations > .buyer-panel-section-head h4,
+.buyer-map-first-root.buyer-screen-home .buyer-home-trending > .buyer-panel-section-head h4 {
+  color: var(--ds-text, #0f172a);
+  font-family: var(--font-display, Georgia, serif);
+  font-weight: 400;
+  letter-spacing: -.025em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-home-title {
+  font-size: clamp(30px, 4vw, 40px);
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-primary-screen-heading h1,
+.buyer-map-first-root.buyer-screen-home .zinoo-home-hero h1 {
+  font-size: clamp(32px, 5vw, 54px);
+}
+
+.buyer-map-first-root.buyer-screen-home .zinoo-home-hero h1 strong {
+  font-weight: 400;
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-panel-section-head h4,
+.buyer-map-first-root.buyer-screen-home .buyer-home-recommendations > .buyer-panel-section-head h4,
+.buyer-map-first-root.buyer-screen-home .buyer-home-trending > .buyer-panel-section-head h4 {
+  font-size: clamp(21px, 2.6vw, 26px);
+}
+
+.buyer-map-first-root.buyer-screen-home .property-preview-copy h3,
+.buyer-map-first-root.buyer-screen-home .buyer-home-upcoming-horizontal-copy h3 {
+  color: var(--ds-text, #0f172a);
+  font-family: var(--font-ui, sans-serif);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  line-height: 1.28;
+}
+
+.buyer-map-first-root.buyer-screen-home .property-preview-location {
+  font-family: var(--font-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.4;
+}
+
+.buyer-map-first-root.buyer-screen-home :is(.price-tag, .property-preview-price strong) {
+  color: var(--ds-text, #0f172a);
+  font-family: var(--font-display, Georgia, serif);
+  font-size: clamp(19px, 4.8vw, 23px);
+  font-variant-numeric: lining-nums tabular-nums;
+  font-weight: 400;
+  letter-spacing: -.015em;
+  line-height: 1.08;
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-filter-shortcut,
+.buyer-map-first-root.buyer-screen-home .buyer-quick-preset,
+.buyer-map-first-root.buyer-screen-home .property-preview-actions {
+  font-family: var(--font-ui, sans-serif);
+  letter-spacing: -.005em;
+}
+
+.buyer-map-first-root.buyer-screen-home .zinoo-home-hero-eyebrow {
+  font-family: var(--font-ui, sans-serif);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+/* A quiet, warm canvas adds depth while letting white property cards stay prominent. */
+.buyer-map-first-root.buyer-screen-home {
+  --buyer-home-canvas-color: #f7f8f5;
+  --buyer-home-canvas-image:
+    radial-gradient(ellipse 78% 30% at 5% 0%, rgba(202, 220, 207, .34) 0%, transparent 78%),
+    radial-gradient(ellipse 72% 34% at 100% 28%, rgba(216, 226, 244, .28) 0%, transparent 78%),
+    radial-gradient(ellipse 78% 34% at 42% 100%, rgba(245, 233, 210, .20) 0%, transparent 80%),
+    linear-gradient(180deg, #f9faf7 0%, #f5f7f4 52%, #f7f7f4 100%);
+  background-color: var(--buyer-home-canvas-color);
+  background-image: var(--buyer-home-canvas-image);
+  background-repeat: no-repeat;
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-home-screen {
+  background-color: var(--buyer-home-canvas-color);
+  background-image: var(--buyer-home-canvas-image);
+  background-repeat: no-repeat;
+}
+
+.buyer-map-first-root.buyer-screen-home .buyer-panel-search-row {
+  background: transparent;
+}
+
+@media (max-width: 768px) {
+  .buyer-map-first-root.buyer-screen-home .feed-banner-carousel .feed-banner-dots {
+    bottom: 24px;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-home-recommendations {
+    width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-home-recommendations > .buyer-panel-section-head {
+    width: 90%;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .buyer-map-first-root.buyer-screen-home .buyer-home-recommendations-rail {
+    box-sizing: border-box;
+    width: calc(100% + var(--buyer-mobile-left-inset) + var(--buyer-mobile-right-inset));
+    max-width: none;
+    margin-left: calc(0px - var(--buyer-mobile-left-inset));
+    margin-right: calc(0px - var(--buyer-mobile-right-inset));
+    padding-left: 0;
+    padding-right: 0;
   }
 }

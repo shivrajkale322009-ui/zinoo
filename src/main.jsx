@@ -22,6 +22,21 @@ prepareLiveUpdate().then((reloading) => {
 
 // Initialize Native Capacitor Features
 if (Capacitor.isNativePlatform()) {
+  // Android WebViews may report a zero CSS safe-area inset while the
+  // status bar overlays the page. Keep the search and map chrome below the real status bar.
+  if (Capacitor.getPlatform() === 'android') {
+    document.documentElement.classList.add('platform-android', 'android-release');
+    let statusBarHeight = 0;
+    if (window.screen?.height && window.screen?.availHeight) {
+      statusBarHeight = Math.ceil((window.screen.height - window.screen.availHeight) / (window.devicePixelRatio || 1));
+    }
+    if (!statusBarHeight || statusBarHeight < 20 || statusBarHeight > 60) {
+      statusBarHeight = 28;
+    }
+    document.documentElement.style.setProperty('--android-status-bar-inset', `${statusBarHeight}px`);
+    document.documentElement.style.setProperty('--android-release-status-bar-inset', `${statusBarHeight}px`);
+    document.documentElement.style.setProperty('--app-safe-top', `${statusBarHeight}px`);
+  }
   initializeNotificationTapHandling().catch((error) => {
     if (import.meta.env.DEV) console.error('[Druvio FCM] Tap handling initialization failed.', error);
   });
@@ -30,6 +45,9 @@ if (Capacitor.isNativePlatform()) {
   StatusBar.setOverlaysWebView({ overlay: true }).catch(() => {});
 
   CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+    const documentBack = new CustomEvent('zinoo:document-back', { cancelable: true });
+    window.dispatchEvent(documentBack);
+    if (documentBack.defaultPrevented) return;
     const buyerBack = new CustomEvent('zinoo:buyer-back', { cancelable: true });
     window.dispatchEvent(buyerBack);
     if (buyerBack.defaultPrevented) return;

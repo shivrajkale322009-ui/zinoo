@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
 import { logoutUser } from '../services/authSessionService';
-import { LogOut, Moon, Sun, MessageCircle, User, ChevronDown, Store, Home, Settings } from 'lucide-react';
+import { LogOut, Moon, Sun, MessageCircle, User, ChevronDown, Store, Home, Settings, WalletCards } from 'lucide-react';
 import EditProfileModal from './EditProfileModal';
 import BecomeSellerModal from './BecomeSellerModal';
 import SettingsModal from './SettingsModal';
@@ -84,6 +84,7 @@ function ProfileDropdown({
   const moduleOptions = [
     { view: 'admin', label: 'Admin Module', icon: User, available: permissions?.admin },
     { view: 'seller', label: 'Seller Mode', icon: Store, available: permissions?.seller },
+    { view: 'finance', label: 'Finance CRM', icon: WalletCards, available: Boolean(user?.uid) },
     { view: 'buyer', label: 'Buyer Mode', icon: Home, available: permissions?.buyer }
   ].filter((option) => option.available);
 

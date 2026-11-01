@@ -31,7 +31,8 @@ import {
   Heart
 } from 'lucide-react';
 import { functions, storage } from '../firebaseConfig';
-import { isProjectPublishable, PROPERTY_STATUS } from '../utils/projectVisibility';
+import { syncBuyerPushDevice } from '../services/pushNotifications';
+import { getProjectCoordinates, isProjectPublishable, PROPERTY_STATUS } from '../utils/projectVisibility';
 import useMediaQuery from '../utils/useMediaQuery';
 import { getProjectPurchaseValue } from '../utils/purchaseValue';
 import { calculateCashbackForArea, getCashbackPerGuntha, squareFeetToGuntha } from '../utils/projectArea';
@@ -52,15 +53,17 @@ import {
   deleteProject
 } from '../maps/projectMapService';
 import { DEFAULT_FILTERS, SIDEBAR_ITEMS } from './Buyer/buyerConstants';
+import { loadFlatListingPage } from '../services/flatListingService';
+import { getFlatListingRoutePath } from '../utils/flatListings';
 import BuyerDesktopNavigation from './Buyer/Navigation/BuyerDesktopNavigation';
 import BuyerMobileNavigation from './Buyer/Navigation/BuyerMobileNavigation';
 import BuyerLoanScreen from './Buyer/Loan/BuyerLoanScreen';
 import CashbackProjectSelect from './CashbackProjectSelect';
 import DesktopHeader from './Buyer/Shell/DesktopHeader';
+import AppDownloadPrompt from './Buyer/AppDownloadPrompt';
 import BuyerHomePanel from './Buyer/Home/BuyerHomePanel';
 import BuyerFilters from './Buyer/Home/BuyerFilters';
 import BuyerHomeScreen from './Buyer/Home/BuyerHomeScreen';
-import StaticMap from './map/StaticMap';
 import { readPersistentCache, writeStartupCache } from '../utils/startupCache';
 import { CHAKAN_MAP_POSITION } from '../utils/chakanLocation';
 import BuyerProjectActions from './Buyer/ProjectDetails/BuyerProjectActions';
@@ -77,13 +80,17 @@ import {
 import { trackLead, trackViewContent } from '../utils/metaPixel';
 import { getProjectPublicUrl } from '../utils/projectPublicUrl';
 import { getProjectShareData } from '../utils/projectShare';
+import { canOpenNativeShareSheet, copyLinkToClipboard } from '../utils/shareActions';
+import { updateProjectAbout } from '../services/propertyService';
 
 const InteractiveMap = lazy(() => import('./map/InteractiveMap'));
 const CashbackWorkspace = lazy(() => import('./CashbackWorkspace'));
 const BuyerSupportScreen = lazy(() => import('./Buyer/Support/BuyerSupportScreen'));
 const BuyerDeveloperProfile = lazy(() => import('./Buyer/Developer/BuyerDeveloperProfile'));
 const BuyerProjectDetails = lazy(() => import('./Buyer/ProjectDetails/BuyerProjectDetails'));
+const FlatMapPropertyPanel = lazy(() => import('./Buyer/ProjectDetails/FlatMapPropertyPanel'));
 const BuyerSavedScreen = lazy(() => import('./Buyer/Saved/BuyerSavedScreen'));
+const BuyerFlatsScreen = lazy(() => import('./BuyerFlatsScreen'));
 
 const getSafeAreaInsetTop = () => {
   const probe = document.createElement('div');
@@ -96,6 +103,7 @@ const getSafeAreaInsetTop = () => {
 
 function BuyerApp({
   projects,
+  offices = [],
   leads,
   visits,
   cashbacks,
@@ -115,15 +123,20 @@ function BuyerApp({
   onBackToAdmin,
   selectedSeller,
   projectsLoading = false,
+  projectsError = '',
+  onRetryProjects,
   onAccountDeleted,
   onRequireAuth,
   routeProject = null,
   routeStatus = 'idle',
   routeSlug = '',
-  onProjectRouteChange
+  routePathname = '/',
+  routeFlatId = '',
+  onProjectRouteChange,
+  onFlatRouteChange
 }) {
   const isAndroidLayout = useMediaQuery('(max-width: 768px)');
-  const [activeScreen, setActiveScreen] = useState('map');
+  const [activeScreen, setActiveScreen] = useState(() => routePathname?.startsWith('/flats') ? 'flats' : 'map');
   const loanReturnScreen = useRef('map');
   const [loanPlotPrice, setLoanPlotPrice] = useState(null);
   const [panelMode, setPanelMode] = useState(null);
@@ -139,6 +152,13 @@ function BuyerApp({
   const resumedPublicIntentRef = useRef(false);
   const trackedProjectDetailRef = useRef('');
   const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedFlatListing, setSelectedFlatListing] = useState(null);
+  const [selectedPropertyType, setSelectedPropertyType] = useState('plots');
+  const [flatMapListings, setFlatMapListings] = useState([]);
+  const [flatMapLoading, setFlatMapLoading] = useState(false);
+  const [flatMapError, setFlatMapError] = useState('');
+  const [flatMapRetryNonce, setFlatMapRetryNonce] = useState(0);
+  const [aiProjectContext, setAiProjectContext] = useState(null);
   const [pendingMapFocusProjectId, setPendingMapFocusProjectId] = useState('');
   const [selectedDeveloper, setSelectedDeveloper] = useState(null);
   const [developerProfile, setDeveloperProfile] = useState(null);
@@ -149,14 +169,54 @@ function BuyerApp({
   const [activeLayout, setActiveLayout] = useState(null);
   const [loadingLayouts, setLoadingLayouts] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  useEffect(() => {
+    if (routePathname?.startsWith('/flats')) {
+      setActiveScreen('flats');
+      setSelectedProject(null);
+      setSelectedFlatListing(null);
+      setPanelMode(null);
+    } else if (activeScreen === 'flats') {
+      setActiveScreen('map');
+    }
+  }, [activeScreen, routePathname]);
   // The map is the default buyer destination and begins loading immediately.
   const [interactiveMap, setInteractiveMap] = useState(activeScreen === 'map');
   const [interactiveMapReady, setInteractiveMapReady] = useState(false);
   const enableInteractiveMap = useCallback(() => setInteractiveMap(true), []);
   const handleInteractiveMapReady = useCallback(() => setInteractiveMapReady(true), []);
   const [mapFilters, setMapFilters] = useState(DEFAULT_FILTERS);
+  useEffect(() => {
+    if (selectedPropertyType === 'plots') return undefined;
+    let active = true;
+    setFlatMapListings([]);
+    setFlatMapError('');
+    setFlatMapLoading(true);
+    const loadAllFlatMapListings = async () => {
+      const allListings = [];
+      let offset = 0;
+      let hasMore = true;
+      while (active && hasMore) {
+        const page = await loadFlatListingPage({ audience: 'public', sort: 'recent', offset, pageSize: 36 });
+        if (!active) return;
+        allListings.push(...page.items);
+        hasMore = page.hasMore && page.nextOffset > offset;
+        offset = page.nextOffset;
+      }
+      if (active) setFlatMapListings(allListings);
+    };
+    loadAllFlatMapListings().catch((error) => {
+      if (!active) return;
+      console.error('[Zinoo Flats] Map listings could not be loaded:', error?.code || error?.message);
+      setFlatMapError('Flat listings could not be loaded. Please try again.');
+    }).finally(() => {
+      if (active) setFlatMapLoading(false);
+    });
+    return () => { active = false; };
+  }, [flatMapRetryNonce, selectedPropertyType]);
   const savedCacheKey = `saved-projects:${user?.uid || 'guest'}`;
   const [savedProjectIds, setSavedProjectIds] = useState(() => new Set(readPersistentCache(savedCacheKey, [])));
+  const recommendationsCacheKey = `marker-recommendations:${user?.uid || 'guest'}`;
+  const [markerRecommendationIds, setMarkerRecommendationIds] = useState(() => readPersistentCache(recommendationsCacheKey, []));
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [bookingForm, setBookingForm] = useState({ name: '', phone: '', date: '', time: '11:00 AM' });
   const [bookingSuccess, setBookingSuccess] = useState(false);
@@ -186,6 +246,18 @@ function BuyerApp({
     () => projects.filter(isProjectPublishable),
     [projects]
   );
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    console.info('[Zinoo Buyer Projects] buyer list counts', {
+      received: projects.length,
+      active: activeProjects.length,
+      statusBreakdown: projects.reduce((counts, project) => {
+        const status = String(project.status || 'missing');
+        counts[status] = (counts[status] || 0) + 1;
+        return counts;
+      }, {})
+    });
+  }, [projects, activeProjects]);
   const savedProjects = useMemo(
     () => activeProjects.filter((project) => savedProjectIds.has(project.id)),
     [activeProjects, savedProjectIds]
@@ -195,12 +267,97 @@ function BuyerApp({
   useEffect(() => {
     setSavedProjectIds(new Set(readPersistentCache(savedCacheKey, [])));
   }, [savedCacheKey]);
+  useEffect(() => {
+    setMarkerRecommendationIds(readPersistentCache(recommendationsCacheKey, []));
+  }, [recommendationsCacheKey]);
+  const markerRecommendations = useMemo(() => {
+    const projectsById = new Map(activeProjects.map((project) => [String(project.id), project]));
+    return [...new Set(markerRecommendationIds.map(String))].map((id) => projectsById.get(id)).filter(Boolean).slice(0, 6);
+  }, [activeProjects, markerRecommendationIds]);
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const timer = window.setTimeout(() => {
+      syncBuyerPushDevice([...savedProjectIds]).catch((error) => {
+        if (import.meta.env.DEV) console.warn('[Druvio FCM] Saved-project interests could not be synced.', error);
+      });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, savedProjectIds, user?.uid]);
   const filteredProjects = useMemo(
     () => activeProjects.filter((project) => matchesProjectFilters(project, mapFilters)),
     [activeProjects, mapFilters]
   );
   const developerProjects = useMemo(() => selectedDeveloper ? activeProjects.filter((project) => project.ownerId === selectedDeveloper.sellerId) : [], [activeProjects, selectedDeveloper]);
-  const mapProjects = useMemo(() => mapDeveloperId ? filteredProjects.filter((project) => project.ownerId === mapDeveloperId) : filteredProjects, [filteredProjects, mapDeveloperId]);
+  const flatMapProjects = useMemo(() => flatMapListings.flatMap((listing) => {
+    const position = getProjectCoordinates(listing);
+    if (!position || !listing.id) return [];
+    const flatDetails = [listing.bhkConfiguration, listing.carpetArea ? `${listing.carpetArea} ${listing.carpetAreaUnit || 'sq ft'}` : '']
+      .filter(Boolean)
+      .join(' · ');
+    const txType = listing.transactionType || 'buy';
+    return [{
+      id: `flat-${listing.id}`,
+      flatListingId: listing.id,
+      isFlatListing: true,
+      propertyType: 'flat',
+      transactionType: txType,
+      status: 'active',
+      verified: false,
+      name: listing.title || (txType === 'rent' ? 'Flat for rent' : 'Flat for sale'),
+      latitude: position.lat,
+      longitude: position.lng,
+      startingPrice: listing.price,
+      priceFrom: listing.price,
+      locality: listing.locality,
+      city: listing.city,
+      village: listing.locality,
+      taluka: listing.city,
+      flatDetails,
+      flatListing: listing,
+      thumbnail: listing.primaryImage || listing.images?.[0]?.url || ''
+    }];
+  }), [flatMapListings]);
+  const filteredFlatMapProjects = useMemo(() => {
+    if (!mapFilters.transactionType || mapFilters.transactionType === 'all') return flatMapProjects;
+    return flatMapProjects.filter((item) => item.transactionType === mapFilters.transactionType);
+  }, [flatMapProjects, mapFilters.transactionType]);
+  const mapProjects = useMemo(() => {
+    if (selectedPropertyType === 'flats') return filteredFlatMapProjects;
+    const plotProjects = mapDeveloperId ? filteredProjects.filter((project) => project.ownerId === mapDeveloperId) : filteredProjects;
+    return selectedPropertyType === 'all' ? [...plotProjects, ...filteredFlatMapProjects] : plotProjects;
+  }, [filteredProjects, filteredFlatMapProjects, mapDeveloperId, selectedPropertyType]);
+  const homePropertyResults = useMemo(() => {
+    if (selectedPropertyType === 'flats') return filteredFlatMapProjects;
+    if (selectedPropertyType === 'all') return [...filteredProjects, ...filteredFlatMapProjects];
+    return filteredProjects;
+  }, [filteredProjects, filteredFlatMapProjects, selectedPropertyType]);
+  const homeListingLoading = projectsLoading || (selectedPropertyType !== 'plots' && flatMapLoading);
+  const homeListingError = [
+    selectedPropertyType !== 'flats' ? projectsError : '',
+    selectedPropertyType !== 'plots' ? flatMapError : ''
+  ].filter(Boolean).join(' ');
+  const retryHomeListings = useCallback(() => {
+    if (selectedPropertyType !== 'flats') onRetryProjects?.();
+    if (selectedPropertyType !== 'plots') {
+      setFlatMapError('');
+      setFlatMapRetryNonce((current) => current + 1);
+    }
+  }, [onRetryProjects, selectedPropertyType]);
+  const trendingHomeProjects = useMemo(() => {
+    const excludedIds = new Set(
+      [...homePropertyResults.slice(0, 3), ...markerRecommendations]
+        .map((project) => String(project.id || '').trim())
+        .filter(Boolean)
+    );
+    const seenIds = new Set(excludedIds);
+
+    return activeProjects.filter((project) => {
+      const projectId = String(project.id || '').trim();
+      if (!projectId || seenIds.has(projectId)) return false;
+      seenIds.add(projectId);
+      return true;
+    }).slice(0, 6);
+  }, [activeProjects, homePropertyResults, markerRecommendations]);
   useEffect(() => {
     if (!selectedDeveloper?.sellerId) return;
     let active = true;
@@ -241,7 +398,7 @@ function BuyerApp({
     if (!selectedProject) {
       setProjectLayouts([]);
       setActiveLayout(null);
-      if (panelMode === 'project') setPanelMode(null);
+      if (panelMode === 'project' && !selectedFlatListing) setPanelMode(null);
       return;
     }
 
@@ -252,7 +409,7 @@ function BuyerApp({
         console.error('[Zinoo] Error loading layouts:', err);
         setLoadingLayouts(false);
       });
-  }, [panelMode, refreshLayouts, selectedProject]);
+  }, [panelMode, refreshLayouts, selectedFlatListing, selectedProject]);
 
   useEffect(() => {
     if (panelMode !== 'project' || !selectedProject) {
@@ -279,20 +436,43 @@ function BuyerApp({
   const handleProjectSelect = useCallback((project, { mobileSheetSnap: nextMobileSheetSnap = 'expanded', fromMapMarker = false } = {}) => {
     if (!project) {
       setSelectedProject(null);
+      setSelectedFlatListing(null);
       setPanelMode(null);
       setMapMarkerPreviewProjectId('');
       onProjectRouteChange?.(null);
       return;
     }
     enableInteractiveMap();
+    if (project.isFlatListing) {
+      onProjectRouteChange?.(null);
+      setSelectedProject(null);
+      setSelectedFlatListing(project);
+      setSelectedPropertyType('flats');
+      setMapMarkerPreviewProjectId('');
+      setPendingMapFocusProjectId('');
+      setActiveScreen('map');
+      setPanelMode('project');
+      setMobileSheetSnap('expanded');
+      setProjectScrollTop(0);
+      return;
+    }
     setMapMarkerPreviewProjectId(fromMapMarker ? String(project.id || '') : '');
+    if (project.id) {
+      setMarkerRecommendationIds((current) => {
+        const id = String(project.id);
+        const next = [id, ...current.filter((savedId) => String(savedId) !== id)].slice(0, 6);
+        writeStartupCache(recommendationsCacheKey, next);
+        return next;
+      });
+    }
     onProjectRouteChange?.(project);
+    setSelectedFlatListing(null);
     setSelectedProject(project);
     setActiveScreen('map');
     setPanelMode('project');
     setMobileSheetSnap(nextMobileSheetSnap);
     setProjectScrollTop(0);
-  }, [enableInteractiveMap, onProjectRouteChange]);
+  }, [enableInteractiveMap, onProjectRouteChange, recommendationsCacheKey]);
 
   useEffect(() => {
     if (!routeSlug) {
@@ -354,18 +534,45 @@ function BuyerApp({
 
   const handleMapProjectSelect = useCallback((project) => {
     if (!project) {
+      if (selectedFlatListing) {
+        setSelectedFlatListing(null);
+        setPanelMode(null);
+        return;
+      }
       handleProjectSelect(null);
       return;
     }
+    if (project.isFlatListing) {
+      onProjectRouteChange?.(null);
+      setSelectedProject(null);
+      setSelectedFlatListing(project);
+      setSelectedPropertyType('flats');
+      setMapMarkerPreviewProjectId('');
+      setPendingMapFocusProjectId('');
+      setPanelMode('project');
+      setMobileSheetSnap('expanded');
+      setProjectScrollTop(0);
+      setActiveScreen('map');
+      return;
+    }
+    setSelectedFlatListing(null);
     handleProjectSelect(project, {
       fromMapMarker: isAndroidLayout,
       mobileSheetSnap: isAndroidLayout ? 'collapsed' : 'expanded'
     });
-  }, [handleProjectSelect, isAndroidLayout]);
+  }, [handleProjectSelect, isAndroidLayout, onProjectRouteChange, selectedFlatListing]);
+  const handleHomePropertySelect = useCallback((project) => {
+    if (project?.isFlatListing) {
+      handleMapProjectSelect(project);
+      return;
+    }
+    handleHomeProjectSelect(project);
+  }, [handleHomeProjectSelect, handleMapProjectSelect]);
 
   const handleDeveloperSelect = useCallback((developer) => {
     if (!developer?.sellerId) return;
     setSelectedProject(null);
+    setSelectedFlatListing(null);
     setPanelMode(null);
     setSelectedDeveloper(developer);
     setDeveloperProfile(null);
@@ -395,9 +602,17 @@ function BuyerApp({
   const openFullProjectDetails = useCallback(() => {
     if (selectedProject) setPanelMode('project');
   }, [selectedProject]);
+  const openMapPropertyDetails = useCallback(() => {
+    if (selectedFlatListing?.flatListingId) {
+      onFlatRouteChange?.(selectedFlatListing.flatListingId);
+      return;
+    }
+    openFullProjectDetails();
+  }, [onFlatRouteChange, openFullProjectDetails, selectedFlatListing?.flatListingId]);
 
   const closePanel = useCallback(() => {
     if (panelMode === 'project') setSelectedProject(null);
+    setSelectedFlatListing(null);
     setPanelMode(null);
     setMapMarkerPreviewProjectId('');
     onProjectRouteChange?.(null);
@@ -408,17 +623,45 @@ function BuyerApp({
     if (!url) return alert('This project does not have a public link yet.');
     const shareData = getProjectShareData(selectedProject, url);
     try {
-      if (navigator.share) return await navigator.share(shareData);
-      await navigator.clipboard?.writeText(shareData.text);
+      if (canOpenNativeShareSheet()) return await navigator.share({ ...shareData, url });
+      await copyLinkToClipboard(url);
       alert('Project link copied.');
     } catch (error) {
       if (error?.name !== 'AbortError') alert('Unable to share this project right now.');
     }
   }, [selectedProject]);
 
-  const navigateToScreen = useCallback((screen) => {
+  const shareFlatListing = useCallback(async () => {
+    const listing = selectedFlatListing?.flatListing;
+    if (!listing?.id) return;
+    const url = `${window.location.origin}${getFlatListingRoutePath({ id: listing.id })}`;
+    const area = listing.carpetArea ? `${listing.carpetArea} ${listing.carpetAreaUnit || 'sq ft'}` : '';
+    const text = [
+      `🏠 ${listing.title || 'Flat for sale'}`,
+      `💰 Price: ${formatINR(listing.price)}`,
+      area ? `📐 ${area}${listing.bhkConfiguration ? ` · ${listing.bhkConfiguration}` : ''}` : listing.bhkConfiguration || '',
+      [listing.locality, listing.city].filter(Boolean).join(', ') ? `📍 ${[listing.locality, listing.city].filter(Boolean).join(', ')}` : '',
+      `View this flat listing on Zinoo\n👉 ${url}`
+    ].filter(Boolean).join('\n');
+    try {
+      if (canOpenNativeShareSheet()) await navigator.share({ title: listing.title || 'Flat for sale', text, url });
+      else {
+        await copyLinkToClipboard(url);
+        alert('Flat link copied.');
+      }
+    } catch (error) {
+      if (error?.name !== 'AbortError') alert('Unable to share this flat right now.');
+    }
+  }, [selectedFlatListing]);
+
+  const navigateToScreen = useCallback((screen, options = {}) => {
+    setAiProjectContext(screen === 'ai' ? options.projectContext || null : null);
     if (screen !== 'loan') setLoanPlotPrice(null);
     if (screen === 'loan' && activeScreen !== 'loan') loanReturnScreen.current = activeScreen;
+    if (screen !== 'map' && screen !== 'flats') {
+      setSelectedPropertyType('plots');
+      setSelectedFlatListing(null);
+    }
     if (screen === 'map') {
       enableInteractiveMap();
       window.setTimeout(() => {
@@ -428,11 +671,52 @@ function BuyerApp({
       }, 0);
     }
     if (screen !== 'map') setMapDeveloperId('');
-    onProjectRouteChange?.(null);
+    if (screen === 'flats') {
+      if (routeSlug) onProjectRouteChange?.(null);
+      onFlatRouteChange?.('');
+    } else if (routePathname?.startsWith('/flats')) {
+      onFlatRouteChange?.(null);
+    } else if (routeSlug) {
+      onProjectRouteChange?.(null);
+    }
     setSelectedProject(null);
     setPanelMode(null);
     setActiveScreen(screen);
-  }, [activeScreen, enableInteractiveMap, onProjectRouteChange]);
+  }, [activeScreen, enableInteractiveMap, onFlatRouteChange, onProjectRouteChange, routePathname, routeSlug]);
+  const selectFlatPropertyType = useCallback(() => {
+    setFiltersOpen(false);
+    setSelectedPropertyType('flats');
+    setSelectedProject(null);
+    setSelectedFlatListing(null);
+    setPanelMode(null);
+    setMapMarkerPreviewProjectId('');
+    setMapDeveloperId('');
+    setActiveLayout(null);
+    setProjectLayouts([]);
+    navigateToScreen('map');
+  }, [navigateToScreen]);
+  const selectAllPropertyTypes = useCallback(() => {
+    setFiltersOpen(false);
+    setSelectedPropertyType('all');
+    setSelectedProject(null);
+    setSelectedFlatListing(null);
+    setPanelMode(null);
+    setMapMarkerPreviewProjectId('');
+    setMapDeveloperId('');
+    setActiveLayout(null);
+    setProjectLayouts([]);
+    navigateToScreen('map');
+  }, [navigateToScreen]);
+  const selectPlotPropertyType = useCallback(() => {
+    setFiltersOpen(false);
+    setSelectedPropertyType('plots');
+    setSelectedProject(null);
+    setSelectedFlatListing(null);
+    setPanelMode(null);
+    setMapMarkerPreviewProjectId('');
+    setActiveLayout(null);
+    setProjectLayouts([]);
+  }, []);
 
   useEffect(() => {
     if (activeScreen !== 'cashback') return undefined;
@@ -461,13 +745,15 @@ function BuyerApp({
     placeSuggestions,
     setPlaceSuggestions,
     placeSearchError,
+    placeSearchLoading,
+    retryPlaceSearch,
     voiceSearchActive,
     searchableProjects,
     selectPlaceSuggestion,
     startVoiceSearch,
     searchEnteredLocation
   } = useBuyerSearch({
-    filteredProjects,
+    filteredProjects: homePropertyResults,
     onProjectSelect: handleProjectSelect,
     onLocationSelected: () => {
       enableInteractiveMap();
@@ -475,7 +761,7 @@ function BuyerApp({
       setPanelMode(null);
     },
     onVoiceResult: () => {
-      setActiveScreen('home');
+      if (activeScreen !== 'map') setActiveScreen('home');
       setPanelMode(null);
     }
   });
@@ -712,6 +998,7 @@ function BuyerApp({
         ...(Array.isArray(selectedProject?.videos) ? selectedProject.videos : []).map((video, index) => ({ id: video.id || `video-${index}`, downloadURL: video.downloadURL || video.url, mediaType: 'video' })).filter((video) => video.downloadURL)
       ]
     : [];
+  const selectedCompactPhoto = selectedDisplay?.media.heroImage || selectedGallery.find((media) => media.mediaType === 'image' && media.downloadURL)?.downloadURL;
   useEffect(() => {
     setGalleryIndex(0);
     setGalleryViewerIndex(null);
@@ -748,14 +1035,17 @@ function BuyerApp({
   const selectedWhatsAppUrl = buildWhatsAppUrl(selectedProject);
   const selectedNavigateUrl = selectedDisplay?.map.directionsLink || selectedDisplay?.map.googleMapsLink || getNavigateUrl(selectedProject);
   const panelOpen = activeScreen === 'map' && panelMode === 'project' && Boolean(selectedProject);
-  const panelTitle = selectedProject?.name || 'Project';
-  const panelKicker = 'Selected project';
+  const isPanelOpen = panelOpen || (activeScreen === 'map' && panelMode === 'project' && Boolean(selectedFlatListing));
+  const panelTitle = selectedProject?.name || selectedFlatListing?.name || 'Project';
+  const panelKicker = selectedFlatListing ? 'Selected flat' : 'Selected project';
   const activeFilterCount = mapFilters.landZones.length
     + mapFilters.naStatuses.length
+    + (mapFilters.bestFor || []).length
     + mapFilters.zones.length
     + Number(mapFilters.bankLoan)
     + Number(mapFilters.verified)
     + Number(mapFilters.installmentMax > 0)
+    + Number(Boolean(mapFilters.transactionType && mapFilters.transactionType !== 'buy'))
     + Number(mapFilters.budgetMin !== DEFAULT_FILTERS.budgetMin || mapFilters.budgetMax !== DEFAULT_FILTERS.budgetMax);
 
   const applyMobileSheetHeight = useCallback((height, animate = false) => {
@@ -780,7 +1070,11 @@ function BuyerApp({
     const navHeight = 0;
     const headerBottom = header?.getBoundingClientRect().bottom || 0;
     const compactContentHeight = mobileSheetCompactRef.current?.scrollHeight || 84;
-    const compact = Math.max(92, Math.min(compactContentHeight + 28, navTop - headerBottom - 16));
+    const compactContentTop = mobileSheetCompactRef.current?.offsetTop ?? 56;
+    const compact = Math.max(
+      Math.round(viewportHeight * 0.15),
+      Math.min(compactContentTop + compactContentHeight + 8, navTop - headerBottom - 16)
+    );
     const intendedTopGap = Math.max(16, getSafeAreaInsetTop());
     const full = Math.max(compact, navTop - intendedTopGap);
     const expanded = Math.max(compact, Math.min(full, Math.round(viewportHeight * 0.5)));
@@ -896,8 +1190,12 @@ function BuyerApp({
       if (!metrics) return;
       if (!gesture.draggingSheet) {
         if (Math.abs(dy) < 10) return;
-        // At the full snap point, upward movement belongs to the details scroll.
-        if (dy < 0 && mobileSheetSnap === 'full') return;
+        // Upward swipes on any visible details sheet belong to its scroll area.
+        // The drag handle remains available for explicitly resizing the sheet.
+        if (dy < 0 && mobileSheetSnap !== 'collapsed') {
+          gesture = null;
+          return;
+        }
         gesture.draggingSheet = true;
       }
       if (event.cancelable) event.preventDefault();
@@ -1053,6 +1351,20 @@ function BuyerApp({
   );
 
   const renderProjectPanel = () => {
+    if (selectedFlatListing?.isFlatListing) {
+      return <Suspense fallback={<div className="buyer-side-panel-content project-panel-empty-state" role="status">Loading flat details…</div>}>
+        <FlatMapPropertyPanel
+          listing={selectedFlatListing.flatListing || selectedFlatListing}
+          isMobile={isAndroidLayout}
+          saved={savedProjectIds.has(selectedFlatListing.id)}
+          onShare={shareFlatListing}
+          onSave={() => toggleSavedProject(selectedFlatListing.id)}
+          onClose={closePanel}
+          onViewDetails={openMapPropertyDetails}
+          onScroll={handleProjectPanelScroll}
+        />
+      </Suspense>;
+    }
     if (!selectedProject) {
       return (
         <div className="buyer-side-panel-content project-panel-empty-state">
@@ -1078,6 +1390,23 @@ function BuyerApp({
     };
     return (
       <BuyerProjectDetails
+        isAdmin={isAdmin}
+        onAskAI={() => navigateToScreen('ai', { projectContext: { projectId: selectedProject.id, name: selectedDisplay.basic.projectName } })}
+        onSaveAbout={async (description, expectedDescription) => {
+          const result = await updateProjectAbout(selectedProject.id, description, expectedDescription);
+          setSelectedProject((current) => current?.id === result.projectId
+            ? {
+                ...current,
+                description: result.description,
+                shortDescription: result.description,
+                display: {
+                  ...(current.display || {}),
+                  basic: { ...(current.display?.basic || {}), shortDescription: result.description },
+                  overview: { ...(current.display?.overview || {}), body: result.description }
+                }
+              }
+            : current);
+        }}
         onNeedFinancing={() => {
           setLoanPlotPrice(selectedDisplay.pricing.startingPrice);
           navigateToScreen('loan');
@@ -1124,8 +1453,60 @@ function BuyerApp({
     );
   };
 
+  const buyerHeader = (['home', 'map', 'saved', 'nearby', 'support', 'developer'].includes(activeScreen)) && (!isAndroidLayout || panelMode !== 'project' || mobileSheetSnap === 'collapsed')
+    ? (
+      <DesktopHeader
+        homeSearchQuery={homeSearchQuery}
+        voiceSearchActive={voiceSearchActive}
+        searchableProjects={searchableProjects}
+        placeSuggestions={placeSuggestions}
+        placeSearchError={placeSearchError}
+        placeSearchLoading={placeSearchLoading}
+        onRetryPlaceSearch={retryPlaceSearch}
+        onQueryChange={(event) => {
+          setHomeSearchQuery(event.target.value);
+          if (activeScreen !== 'map') setActiveScreen('home');
+          if (panelMode) setPanelMode(null);
+        }}
+        onSearchKeyDown={searchEnteredLocation}
+        onActivateMap={enableInteractiveMap}
+        onClearSearch={() => setHomeSearchQuery('')}
+        onStartVoiceSearch={startVoiceSearch}
+        onProjectSelect={(project) => {
+          handleProjectSelect(project);
+          setPlaceSuggestions([]);
+        }}
+        onPlaceSelect={selectPlaceSuggestion}
+        showFilters={activeScreen === 'home' || activeScreen === 'map'}
+        filtersOpen={filtersOpen}
+        activeFilterCount={activeFilterCount}
+        onToggleFilters={() => setFiltersOpen((prev) => !prev)}
+        mapFilters={mapFilters}
+        onMapFiltersChange={setMapFilters}
+        selectedPropertyType={selectedPropertyType}
+        onSelectFlats={selectFlatPropertyType}
+        onSelectAll={selectAllPropertyTypes}
+        onSelectPlots={selectPlotPropertyType}
+        notifications={notifications}
+        user={user}
+        isAdmin={isAdmin}
+        onThemeToggle={onThemeToggle}
+        isDarkMode={isDarkMode}
+        permissions={permissions}
+        currentView={currentView}
+        onViewChange={onViewChange}
+        onCustomerSupport={() => navigateToScreen('support')}
+        onRequireAuth={requireAuthentication}
+        onBackToAdmin={onBackToAdmin}
+        selectedSeller={selectedSeller}
+        onAccountDeleted={onAccountDeleted}
+      />
+    )
+    : null;
+
   return (
     <div className={`buyer-map-first-root buyer-screen-${activeScreen}`}>
+      <AppDownloadPrompt />
       {routeSlug && routeStatus !== 'ready' && (
         <div className="project-panel-empty-state" role={routeStatus === 'error' || routeStatus === 'not-found' ? 'alert' : 'status'}>
           <FileText size={24} aria-hidden="true" />
@@ -1134,29 +1515,32 @@ function BuyerApp({
         </div>
       )}
       {activeScreen === 'map' && (
-        <div className={`buyer-map-canvas map-mode-${interactiveMapReady ? 'interactive' : 'static'}`}>
+        <div className={`buyer-map-canvas`}>
           {interactiveMap && <Suspense fallback={null}><InteractiveMap
             projects={mapProjects}
-            selectedProject={selectedProject}
+            offices={selectedPropertyType === 'flats' ? [] : offices}
+            selectedProject={selectedFlatListing || selectedProject}
             onSelectProject={handleMapProjectSelect}
-            onViewProjectDetails={openFullProjectDetails}
+            onViewProjectDetails={openMapPropertyDetails}
             showProjectPopup={panelMode !== 'project'}
             activeLayout={activeLayout}
             onActiveLayoutChange={setActiveLayout}
             loadVisibleProjects={false}
             filters={mapFilters}
+            propertyType={selectedPropertyType}
+            flatListingsLoading={flatMapLoading}
+            flatListingsError={flatMapError}
             onOpenFilters={() => setFiltersOpen(true)}
-            onToggleInstallment={() => setMapFilters({ ...mapFilters, installmentMax: mapFilters.installmentMax ? 0 : 20000 })}
+            onSelectBudgetMax={(budgetMax) => setMapFilters((prev) => ({ ...prev, budgetMax }))}
+            landZoneOptions={LAND_ZONE_OPTIONS}
+            onLandZoneToggle={(value) => toggleFilterOption('landZones', value)}
+            onSelectTransactionType={(type) => setMapFilters((prev) => ({ ...prev, transactionType: type }))}
+            onToggleTransactionType={() => setMapFilters((prev) => ({ ...prev, transactionType: prev.transactionType === 'rent' ? 'buy' : 'rent' }))}
             showFilterCapsules={!panelOpen}
             externalOverlayOpen={filtersOpen || panelOpen}
-            onLayersOpen={() => setFiltersOpen(false)}
             onMapReady={handleInteractiveMapReady}
+            isAdmin={isAdmin && selectedPropertyType === 'plots'}
           /></Suspense>}
-          {!interactiveMapReady && <StaticMap
-            projects={mapProjects}
-            onActivate={enableInteractiveMap}
-            onSelectProject={handleMapProjectSelect}
-          />}
         </div>
       )}
 
@@ -1164,7 +1548,8 @@ function BuyerApp({
         hideShortcuts
         filtersOpen={filtersOpen}
         activeFilterCount={activeFilterCount}
-        filteredProjectCount={filteredProjects.length}
+        filteredProjectCount={mapProjects.length}
+        selectedPropertyType={selectedPropertyType}
         mapFilters={mapFilters}
         landZoneOptions={LAND_ZONE_OPTIONS}
         naStatusOptions={NA_STATUS_OPTIONS}
@@ -1173,52 +1558,17 @@ function BuyerApp({
         onBudgetChange={(event) => setMapFilters({ ...mapFilters, budgetMax: Number(event.target.value) })}
         onLandZoneToggle={(value) => toggleFilterOption('landZones', value)}
         onNaStatusToggle={(value) => toggleFilterOption('naStatuses', value)}
+        onBestForToggle={(value) => toggleFilterOption('bestFor', value)}
+        onTransactionTypeChange={(type) => setMapFilters((prev) => ({ ...prev, transactionType: type }))}
+        onToggleTransactionType={() => setMapFilters((prev) => ({ ...prev, transactionType: prev.transactionType === 'rent' ? 'buy' : 'rent' }))}
         onInstallmentToggle={() => setMapFilters({ ...mapFilters, installmentMax: mapFilters.installmentMax ? 0 : 20000 })}
+        onSelectFlats={selectFlatPropertyType}
+        onSelectAll={selectAllPropertyTypes}
+        onSelectPlots={selectPlotPropertyType}
         onResetFilters={() => setMapFilters(DEFAULT_FILTERS)}
       />}
 
-      {(['home', 'map', 'saved', 'nearby', 'support', 'developer'].includes(activeScreen)) && (!isAndroidLayout || panelMode !== 'project' || mobileSheetSnap === 'collapsed') && (
-        <DesktopHeader
-          homeSearchQuery={homeSearchQuery}
-          voiceSearchActive={voiceSearchActive}
-          searchableProjects={searchableProjects}
-          placeSuggestions={placeSuggestions}
-          placeSearchError={placeSearchError}
-          onQueryChange={(event) => {
-            setHomeSearchQuery(event.target.value);
-            setActiveScreen('home');
-            if (panelMode) setPanelMode(null);
-          }}
-          onSearchKeyDown={searchEnteredLocation}
-          onActivateMap={enableInteractiveMap}
-          onClearSearch={() => setHomeSearchQuery('')}
-          onStartVoiceSearch={startVoiceSearch}
-          onProjectSelect={(project) => {
-            handleProjectSelect(project);
-            setPlaceSuggestions([]);
-          }}
-          onPlaceSelect={selectPlaceSuggestion}
-          showFilters={activeScreen === 'home'}
-          filtersOpen={filtersOpen}
-          activeFilterCount={activeFilterCount}
-          onToggleFilters={() => setFiltersOpen((prev) => !prev)}
-          mapFilters={mapFilters}
-          onMapFiltersChange={setMapFilters}
-          notifications={notifications}
-          user={user}
-          isAdmin={isAdmin}
-          onThemeToggle={onThemeToggle}
-          isDarkMode={isDarkMode}
-          permissions={permissions}
-          currentView={currentView}
-          onViewChange={onViewChange}
-          onCustomerSupport={() => navigateToScreen('support')}
-          onRequireAuth={requireAuthentication}
-          onBackToAdmin={onBackToAdmin}
-          selectedSeller={selectedSeller}
-          onAccountDeleted={onAccountDeleted}
-        />
-      )}
+      {!(isAndroidLayout && activeScreen === 'home') && buyerHeader}
 
       {!isAndroidLayout && (
         <BuyerDesktopNavigation
@@ -1229,30 +1579,56 @@ function BuyerApp({
       )}
 
       {activeScreen === 'home' && (
-        <BuyerHomeScreen>
+        <BuyerHomeScreen
+          showBannerBeforeContent={!isAndroidLayout}
+          mobileHeader={isAndroidLayout ? buyerHeader : null}
+        >
           <BuyerHomePanel
+            showBannerAfterFilters={isAndroidLayout}
             onOpenCashback={() => navigateToScreen('cashback')}
+            onOpenLoanCalculator={() => navigateToScreen('loan')}
+            onViewAllProjects={() => navigateToScreen('map')}
             filtersOpen={filtersOpen}
             activeFilterCount={activeFilterCount}
-            filteredProjects={filteredProjects}
+            filteredProjects={homePropertyResults}
             mapFilters={mapFilters}
+            selectedPropertyType={selectedPropertyType}
             landZoneOptions={LAND_ZONE_OPTIONS}
             naStatusOptions={NA_STATUS_OPTIONS}
+            onSelectFlats={selectFlatPropertyType}
+            onSelectAll={selectAllPropertyTypes}
+            onSelectPlots={selectPlotPropertyType}
             homeSearchQuery={homeSearchQuery}
             searchableProjects={searchableProjects}
             savedProjectIds={savedProjectIds}
+            markerRecommendations={markerRecommendations}
+            trendingProjects={trendingHomeProjects}
             onToggleFilters={() => setFiltersOpen((prev) => !prev)}
             onCloseFilters={() => setFiltersOpen(false)}
             onBudgetChange={(event) => setMapFilters({ ...mapFilters, budgetMax: Number(event.target.value) })}
             onLandZoneToggle={(value) => toggleFilterOption('landZones', value)}
             onNaStatusToggle={(value) => toggleFilterOption('naStatuses', value)}
+            onBestForToggle={(value) => toggleFilterOption('bestFor', value)}
+            onTransactionTypeChange={(type) => setMapFilters((prev) => ({ ...prev, transactionType: type }))}
+            onToggleTransactionType={() => setMapFilters((prev) => ({ ...prev, transactionType: prev.transactionType === 'rent' ? 'buy' : 'rent' }))}
             onInstallmentToggle={() => setMapFilters({ ...mapFilters, installmentMax: mapFilters.installmentMax ? 0 : 20000 })}
             onResetFilters={() => setMapFilters(DEFAULT_FILTERS)}
-            onProjectSelect={handleHomeProjectSelect}
+            onQuickFilterPreset={(preset) => {
+              if (preset.budgetMax) {
+                setMapFilters({ ...mapFilters, budgetMax: preset.budgetMax });
+              }
+              if (preset.recentlyAdded) {
+                setMapFilters({ ...mapFilters, recentlyAdded: true });
+              }
+            }}
+            onProjectSelect={handleHomePropertySelect}
             onDeveloperSelect={handleDeveloperSelect}
             onFavouriteToggle={toggleSavedProject}
             onShare={shareProject}
-            projectsLoading={projectsLoading}
+            projectsLoading={homeListingLoading}
+            projectsError={homeListingError}
+            onRetryProjects={retryHomeListings}
+            onClearSearch={() => setHomeSearchQuery('')}
           />
         </BuyerHomeScreen>
       )}
@@ -1277,8 +1653,12 @@ function BuyerApp({
           savedCount={savedProjectIds.size}
           unavailableCount={unavailableSavedProjectCount}
           loading={projectsLoading}
+          error={projectsError}
+          onRetry={onRetryProjects}
+          onBrowse={() => navigateToScreen('home')}
           onProjectSelect={handleProjectSelect}
           onDeveloperSelect={handleDeveloperSelect}
+          onFavouriteToggle={toggleSavedProject}
           authRequired={!isAuthenticated}
           onLogin={() => requireAuthentication({ type: 'open-saved', resumeScreen: 'saved' })}
         />
@@ -1296,8 +1676,21 @@ function BuyerApp({
         </main>
       )}
 
-      {activeScreen === 'support' && <BuyerSupportScreen />}
+      {activeScreen === 'support' && <BuyerSupportScreen projects={activeProjects} />}
+      {activeScreen === 'ai' && <BuyerSupportScreen projects={activeProjects} openAiChat projectContext={aiProjectContext} onClose={() => navigateToScreen('home')} />}
       {activeScreen === 'loan' && <BuyerLoanScreen initialPlotPrice={loanPlotPrice} onBack={() => navigateToScreen(loanReturnScreen.current)} />}
+      {activeScreen === 'flats' && <Suspense fallback={<main className="buyer-primary-screen buyer-flats-screen"><div className="buyer-primary-screen-inner"><p role="status">Loading flats…</p></div></main>}><BuyerFlatsScreen
+        listingId={routeFlatId}
+        user={user}
+        buyerProfile={buyerProfile}
+        leads={leads}
+        addLead={addLead}
+        updateLead={updateLead}
+        addVisit={addVisit}
+        onRequireAuth={requireAuthentication}
+        onRouteChange={(listingId = '') => onFlatRouteChange?.(listingId)}
+        isAdmin={isAdmin}
+      /></Suspense>}
 
       <section
         ref={mobileSheetRef}
@@ -1306,39 +1699,6 @@ function BuyerApp({
         style={isAndroidLayout && panelOpen ? { '--sheet-bottom-px': '0px' } : undefined}
       >
         <div className="buyer-slide-panel-shell">
-          {isAndroidLayout && panelMode === 'project' && <button
-            type="button"
-            className="property-sheet-drag-handle"
-            aria-label={`Resize property details. Current state ${mobileSheetSnap}`}
-            onPointerDown={(event) => {
-              const metrics = measureMobileSheet();
-              if (!metrics) return;
-              mobileSheetDragRef.current = {
-                pointerId: event.pointerId,
-                startY: event.clientY,
-                lastY: event.clientY,
-                lastTime: performance.now(),
-                startHeight: mobileSheetRef.current.querySelector('.buyer-slide-panel-shell').getBoundingClientRect().height
-              };
-              if (mobileSheetFrameRef.current) cancelAnimationFrame(mobileSheetFrameRef.current);
-              mobileSheetRef.current.style.setProperty('--sheet-height-px', `${mobileSheetDragRef.current.startHeight}px`);
-              mobileSheetRef.current?.classList.add('is-sheet-dragging');
-              event.currentTarget.setPointerCapture(event.pointerId);
-            }}
-            onPointerMove={(event) => {
-              const drag = mobileSheetDragRef.current;
-              const metrics = mobileSheetMetricsRef.current;
-              if (!drag || drag.pointerId !== event.pointerId || !metrics) return;
-              const now = performance.now();
-              drag.velocity = (event.clientY - drag.lastY) / Math.max(now - drag.lastTime, 1);
-              const next = Math.max(metrics.min, Math.min(metrics.max, drag.startHeight + drag.startY - event.clientY));
-              drag.lastY = event.clientY;
-              drag.lastTime = now;
-              applyMobileSheetHeight(next);
-            }}
-            onPointerUp={finishMobileSheetDrag}
-            onPointerCancel={finishMobileSheetDrag}
-          ><span /></button>}
           {panelMode !== 'project' && <div className="buyer-slide-panel-head">
             <div>
               <span className="buyer-panel-kicker">{panelKicker}</span>
@@ -1351,19 +1711,66 @@ function BuyerApp({
             </div>
           </div>}
 
-          {isAndroidLayout && panelMode === 'project' && selectedProject && <div className="property-sheet-unified-actions">
-            <button type="button" onClick={shareProject} aria-label="Share project"><Share2 size={19} /></button>
-            <button type="button" onClick={() => toggleSavedProject(selectedProject.id)} aria-label={savedProjectIds.has(selectedProject.id) ? 'Remove from saved projects' : 'Save project'}><Heart size={19} fill={savedProjectIds.has(selectedProject.id) ? 'currentColor' : 'none'} /></button>
-            <button type="button" onClick={closePanel} aria-label="Close project preview"><X size={21} /></button>
+          {isAndroidLayout && panelMode === 'project' && (selectedProject || selectedFlatListing) && <div className="property-sheet-topbar">
+            <button
+              type="button"
+              className="property-sheet-drag-handle"
+              aria-label={`Resize property details. Current state ${mobileSheetSnap}`}
+              onPointerDown={(event) => {
+                const metrics = measureMobileSheet();
+                if (!metrics) return;
+                mobileSheetDragRef.current = {
+                  pointerId: event.pointerId,
+                  startY: event.clientY,
+                  lastY: event.clientY,
+                  lastTime: performance.now(),
+                  startHeight: mobileSheetRef.current.querySelector('.buyer-slide-panel-shell').getBoundingClientRect().height
+                };
+                if (mobileSheetFrameRef.current) cancelAnimationFrame(mobileSheetFrameRef.current);
+                mobileSheetRef.current.style.setProperty('--sheet-height-px', `${mobileSheetDragRef.current.startHeight}px`);
+                mobileSheetRef.current?.classList.add('is-sheet-dragging');
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                const drag = mobileSheetDragRef.current;
+                const metrics = mobileSheetMetricsRef.current;
+                if (!drag || drag.pointerId !== event.pointerId || !metrics) return;
+                const now = performance.now();
+                drag.velocity = (event.clientY - drag.lastY) / Math.max(now - drag.lastTime, 1);
+                const next = Math.max(metrics.min, Math.min(metrics.max, drag.startHeight + drag.startY - event.clientY));
+                drag.lastY = event.clientY;
+                drag.lastTime = now;
+                applyMobileSheetHeight(next);
+              }}
+              onPointerUp={finishMobileSheetDrag}
+              onPointerCancel={finishMobileSheetDrag}
+            ><span /></button>
+            <div className="property-sheet-unified-actions" aria-label={selectedFlatListing ? 'Flat actions' : 'Project actions'}>
+              <button type="button" onClick={selectedFlatListing ? shareFlatListing : shareProject} aria-label={selectedFlatListing ? 'Share flat' : 'Share project'}><Share2 size={18} strokeWidth={1.8} /></button>
+              <button type="button" onClick={() => toggleSavedProject(selectedFlatListing?.id || selectedProject.id)} aria-label={savedProjectIds.has(selectedFlatListing?.id || selectedProject.id) ? 'Remove from saved' : 'Save property'}><Heart size={18} strokeWidth={1.8} fill={savedProjectIds.has(selectedFlatListing?.id || selectedProject.id) ? 'currentColor' : 'none'} /></button>
+              <button type="button" onClick={closePanel} aria-label={selectedFlatListing ? 'Close flat preview' : 'Close project preview'}><X size={18} strokeWidth={1.8} /></button>
+            </div>
           </div>}
           {panelMode === 'project' && selectedProject && <div ref={mobileSheetCompactRef} className="property-sheet-compact-preview" aria-hidden={mobileSheetSnap !== 'collapsed'}>
-            <img src={selectedDisplay?.media.heroImage || selectedGallery[0]?.downloadURL || '/zinoo-home-hero.webp'} alt="" />
+            {selectedCompactPhoto ? <img src={selectedCompactPhoto} alt="" /> : <div className="property-sheet-photo-placeholder"><Camera size={18} aria-hidden="true" /><span>Photo coming soon</span></div>}
             <div className="property-sheet-compact-copy">
               <strong>{selectedDisplay?.basic.projectName || selectedProject.name}{selectedDisplay?.verified.showNameBadge && <BadgeCheck className="property-name-verified-badge" aria-label="Verified property" />}</strong>
               <div className="property-sheet-compact-pricing">
                 <span>{selectedDisplay ? formatINR(selectedDisplay.pricing.startingPrice) : 'Price on request'}</span>
-                {selectedDisplay?.cashback.enabled && <i aria-hidden="true">•</i>}
                 {selectedDisplay?.cashback.enabled && <small>{formatExactINR(selectedDisplay.cashback.amount)} Cashback</small>}
+              </div>
+            </div>
+            <button type="button" className="property-sheet-view-button" onClick={() => setMobileSheetSnap('expanded')}>View</button>
+          </div>}
+          {panelMode === 'project' && selectedFlatListing && <div ref={mobileSheetCompactRef} className="property-sheet-compact-preview flat-map-compact-preview" aria-hidden={mobileSheetSnap !== 'collapsed'}>
+            {selectedFlatListing.flatListing?.primaryImage || selectedFlatListing.thumbnail
+              ? <img src={selectedFlatListing.flatListing?.primaryImage || selectedFlatListing.thumbnail} alt="" />
+              : <div className="property-sheet-photo-placeholder"><Camera size={18} aria-hidden="true" /><span>Photo coming soon</span></div>}
+            <div className="property-sheet-compact-copy">
+              <strong>{selectedFlatListing.name || selectedFlatListing.flatListing?.title || 'Flat for sale'}</strong>
+              <div className="property-sheet-compact-pricing">
+                <span>{formatINR(selectedFlatListing.flatListing?.price)}</span>
+                <small>{selectedFlatListing.flatListing?.bhkConfiguration || selectedFlatListing.flatDetails || ''}</small>
               </div>
             </div>
             <button type="button" className="property-sheet-view-button" onClick={() => setMobileSheetSnap('expanded')}>View</button>
@@ -1373,10 +1780,7 @@ function BuyerApp({
       </section>
 
       {isAndroidLayout && !panelOpen && activeScreen !== 'cashback' && (
-        <BuyerMobileNavigation
-          activeScreen={activeScreen}
-          onNavigate={navigateToScreen}
-        />
+        <BuyerMobileNavigation activeScreen={activeScreen} onNavigate={navigateToScreen} />
       )}
 
       {showBookingModal && selectedProject && (

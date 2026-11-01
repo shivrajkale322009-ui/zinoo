@@ -1,17 +1,12 @@
 import React, { useState } from 'react';
-import { addDoc, doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import { X, Store, Building2, Phone, Mail, FileText, CheckCircle } from 'lucide-react';
+import { X, Store, CheckCircle } from 'lucide-react';
 
 function BecomeSellerModal({ user, onClose }) {
   const [formData, setFormData] = useState({
     businessName: '',
-    businessType: '',
-    contactPerson: '',
-    contactPhone: '',
-    contactEmail: '',
-    businessAddress: '',
-    description: ''
+    contactEmail: user?.email || ''
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -24,6 +19,11 @@ function BecomeSellerModal({ user, onClose }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const businessName = formData.businessName.trim();
+    if (businessName.length < 2) {
+      setError('Enter a business name with at least 2 characters.');
+      return;
+    }
     setLoading(true);
     setError('');
     setSuccess(false);
@@ -34,14 +34,8 @@ function BecomeSellerModal({ user, onClose }) {
         userId: user.uid,
         userName: user.displayName || user.email || user.phoneNumber,
         userEmail: user.email,
-        userPhone: user.phoneNumber,
-        businessName: formData.businessName,
-        businessType: formData.businessType,
-        contactPerson: formData.contactPerson,
-        contactPhone: formData.contactPhone,
+        businessName,
         contactEmail: formData.contactEmail,
-        businessAddress: formData.businessAddress,
-        description: formData.description,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
@@ -116,64 +110,10 @@ function BecomeSellerModal({ user, onClose }) {
               />
             </div>
 
-            <div className="form-group">
-              <label htmlFor="businessType">Business Type *</label>
-              <select
-                id="businessType"
-                name="businessType"
-                value={formData.businessType}
-                onChange={handleChange}
-                required
-              >
-                <option value="">Select business type</option>
-                <option value="developer">Real Estate Developer</option>
-                <option value="builder">Construction Company</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="businessAddress">Business Address *</label>
-              <input
-                type="text"
-                id="businessAddress"
-                name="businessAddress"
-                value={formData.businessAddress}
-                onChange={handleChange}
-                required
-                placeholder="Enter complete business address"
-              />
-            </div>
           </div>
 
           <div className="form-section">
             <h4>Contact Information</h4>
-
-            <div className="form-group">
-              <label htmlFor="contactPerson">Contact Person *</label>
-              <input
-                type="text"
-                id="contactPerson"
-                name="contactPerson"
-                value={formData.contactPerson}
-                onChange={handleChange}
-                required
-                placeholder="Primary contact person name"
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="contactPhone">Contact Phone *</label>
-              <input
-                type="tel"
-                id="contactPhone"
-                name="contactPhone"
-                value={formData.contactPhone}
-                onChange={handleChange}
-                required
-                placeholder="10-digit mobile number"
-              />
-            </div>
 
             <div className="form-group">
               <label htmlFor="contactEmail">Contact Email *</label>
@@ -190,23 +130,6 @@ function BecomeSellerModal({ user, onClose }) {
           </div>
 
 
-
-          <div className="form-section">
-            <h4>Additional Details</h4>
-
-            <div className="form-group">
-              <label htmlFor="description">Business Description *</label>
-              <textarea
-                id="description"
-                name="description"
-                value={formData.description}
-                onChange={handleChange}
-                required
-                placeholder="Tell us about your business, experience in real estate, and types of properties you deal with..."
-                rows={4}
-              />
-            </div>
-          </div>
 
           <div className="modal-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>

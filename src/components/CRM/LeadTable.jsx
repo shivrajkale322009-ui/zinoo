@@ -1,10 +1,13 @@
-import React, { useState, useMemo, useEffect, useId } from 'react';
+import React, { useState, useMemo, useEffect, useId, useRef } from 'react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
+import { functions, marketingDb } from '../../firebaseConfig';
 import LeadBudgetSelect from './LeadBudgetSelect';
 import LeadNameEditor from './LeadNameEditor';
 import LeadQuickNote from './LeadQuickNote';
+import WhatsAppAction from './WhatsAppAction';
 import ClosedLostDialog from './ClosedLostDialog';
 import {
-  Search,
   Filter,
   Columns3,
   ListFilter,
@@ -15,6 +18,7 @@ import {
   MapPin,
   TrendingUp,
   UserCheck,
+  MessageCircle,
   CheckCircle2,
   XCircle,
   X,
@@ -40,16 +44,72 @@ import {
 const TABLE_COLUMNS = ['Customer Name', 'Uploaded Date', 'Phone / Contact', 'Source', 'Budget', 'Location & Size', 'Assigned Agent', 'Stage', 'Temp', 'Next Follow-up', 'Notes', 'Actions'];
 const COLUMN_STORAGE_KEY = 'druvio.crm.hiddenColumns';
 
+function CopyPhoneNumber({ phone }) {
+  const [feedback, setFeedback] = useState('');
+  const resetTimer = useRef(null);
+  useEffect(() => () => clearTimeout(resetTimer.current), []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(String(phone));
+      setFeedback('Copied');
+    } catch {
+      setFeedback('Could not copy');
+    }
+    clearTimeout(resetTimer.current);
+    resetTimer.current = setTimeout(() => setFeedback(''), 2000);
+  };
+  return <span className="crm-copy-phone-wrap">
+    <button type="button" className="crm-copy-phone" onClick={copy} title="Copy phone number" aria-label={`Copy phone number ${phone}`}>{phone}</button>
+    <span className="crm-copy-phone-feedback" role="status">{feedback}</span>
+  </span>;
+}
+
 export default function LeadTable({
   leads = [],
   agents = [],
   onSelectLead,
+  onOpenDialer,
   onOpenAddModal,
   onOpenMetrics,
   onLoadSampleData,
-  onUpdateLead,
+  onUpdateLead: saveLead,
   currentUser
 }) {
+  const [heldSortTimes, setHeldSortTimes] = useState({});
+  const reorderTimers = useRef(new Map());
+  useEffect(() => () => {
+    reorderTimers.current.forEach((entry) => clearTimeout(entry.timer));
+    reorderTimers.current.clear();
+  }, []);
+  const onUpdateLead = saveLead ? async (leadId, updates) => {
+    const lead = leads.find((item) => item.id === leadId);
+    const previous = reorderTimers.current.get(leadId);
+    clearTimeout(previous?.timer);
+    const entry = {};
+    reorderTimers.current.set(leadId, entry);
+    setHeldSortTimes((times) => ({
+      ...times,
+      [leadId]: times[leadId] ?? getEpochMs(lead?.updatedAt || lead?.createdAt || lead?.date)
+    }));
+    const release = () => {
+      if (reorderTimers.current.get(leadId) !== entry) return;
+      reorderTimers.current.delete(leadId);
+      setHeldSortTimes((times) => {
+        const next = { ...times };
+        delete next[leadId];
+        return next;
+      });
+    };
+    try {
+      const result = await saveLead(leadId, updates);
+      if (result === false) release();
+      else if (reorderTimers.current.get(leadId) === entry) entry.timer = setTimeout(release, 10000);
+      return result;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  } : undefined;
   const [searchQuery, setSearchQuery] = useState('');
   const [showColumns, setShowColumns] = useState(false);
   const columnPanelId = useId();
@@ -106,7 +166,44 @@ export default function LeadTable({
   const [sourceFilter, setSourceFilter] = useState('');
   const [tempFilter, setTempFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
+  const [noteFilter, setNoteFilter] = useState('');
+  const [campaignFilter, setCampaignFilter] = useState('');
+  const [campaignStatusFilter, setCampaignStatusFilter] = useState('');
+  const [sentCampaigns, setSentCampaigns] = useState([]);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let stopCampaigns;
+    const stopRecipients = new Map();
+    const recipientStatusByCampaign = new Map();
+    httpsCallable(functions, 'ensureWhatsAppMarketingAccess')()
+      .then(() => {
+        if (!active) return;
+        stopCampaigns = onSnapshot(collection(marketingDb, 'whatsapp_campaigns'), (snapshot) => {
+          const campaigns = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+          const relevantIds = new Set(campaigns.filter((campaign) => (campaign.sentCount || 0) > 0 || ['COMPLETED', 'SENDING'].includes(String(campaign.status || '').toUpperCase())).map((campaign) => campaign.id));
+          for (const [id, stop] of stopRecipients) {
+            if (!relevantIds.has(id)) { stop(); stopRecipients.delete(id); recipientStatusByCampaign.delete(id); }
+          }
+          campaigns.filter((campaign) => relevantIds.has(campaign.id) && !stopRecipients.has(campaign.id)).forEach((campaign) => {
+            const stop = onSnapshot(collection(marketingDb, 'whatsapp_campaigns', campaign.id, 'recipients'), (recipients) => {
+              recipientStatusByCampaign.set(campaign.id, new Map(recipients.docs
+                .map((recipient) => [getPhoneDigits(recipient.data().phoneNumber || ''), String(recipient.data().status || 'PENDING').toUpperCase()])
+                .filter(([phone]) => phone)));
+              if (active) setSentCampaigns(campaigns.map((item) => ({ ...item, recipientStatuses: recipientStatusByCampaign.get(item.id) || new Map() })));
+            }, () => {});
+            stopRecipients.set(campaign.id, stop);
+          });
+          setSentCampaigns(campaigns.map((item) => ({ ...item, recipientStatuses: recipientStatusByCampaign.get(item.id) || new Map() })));
+        }, () => {});
+      }).catch(() => {});
+    return () => {
+      active = false;
+      stopCampaigns?.();
+      stopRecipients.forEach((stop) => stop());
+    };
+  }, []);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -180,22 +277,46 @@ export default function LeadTable({
         Array.isArray(lead.preferredLocations) && lead.preferredLocations.includes(locationFilter)
       );
     }
+    if (noteFilter === 'never_updated') {
+      result = result.filter((lead) => {
+        const notes = Array.isArray(lead.notes) ? lead.notes : [];
+        return !notes.some((note) => String(note?.text || '').trim());
+      });
+    }
+    if (campaignFilter) {
+      const campaign = sentCampaigns.find((item) => item.id === campaignFilter);
+      result = campaign ? result.filter((lead) => {
+        const status = campaign.recipientStatuses.get(getPhoneDigits(lead.phone || lead.whatsapp || ''));
+        if (!status) return false;
+        if (campaignStatusFilter === 'SUCCESSFUL') return ['SENT', 'DELIVERED'].includes(status);
+        if (campaignStatusFilter === 'FAILED') return status === 'FAILED';
+        if (campaignStatusFilter === 'PENDING') return ['PENDING', 'QUEUED', 'SENDING'].includes(status);
+        return true;
+      }) : [];
+    } else if (campaignStatusFilter) {
+      result = [];
+    }
 
     // Sort by recent activity or creation date
     return [...result].sort((a, b) => {
-      const timeA = getEpochMs(a.updatedAt || a.createdAt || a.date);
-      const timeB = getEpochMs(b.updatedAt || b.createdAt || b.date);
+      const timeA = heldSortTimes[a.id] ?? getEpochMs(a.updatedAt || a.createdAt || a.date);
+      const timeB = heldSortTimes[b.id] ?? getEpochMs(b.updatedAt || b.createdAt || b.date);
       return timeB - timeA;
     });
   }, [
     leads,
+    heldSortTimes,
     searchQuery,
     quickFilter,
     stageFilter,
     agentFilter,
     sourceFilter,
     tempFilter,
-    locationFilter
+    locationFilter,
+    noteFilter,
+    campaignFilter,
+    campaignStatusFilter,
+    sentCampaigns
   ]);
 
   // Paginated chunk
@@ -206,8 +327,24 @@ export default function LeadTable({
   }, [filteredLeads, currentPage, pageSize]);
 
   const hasActiveFilters = Boolean(
-    searchQuery || stageFilter || agentFilter || sourceFilter || tempFilter || locationFilter || quickFilter !== 'all'
+    searchQuery || stageFilter || agentFilter || sourceFilter || tempFilter || locationFilter || noteFilter || campaignFilter || campaignStatusFilter || quickFilter !== 'all'
   );
+
+  const isColumnVisible = (column) => !hiddenColumns.includes(column);
+
+  useEffect(() => {
+    if (!isColumnVisible('Stage')) setStageFilter('');
+    if (!isColumnVisible('Assigned Agent')) setAgentFilter('');
+    if (!isColumnVisible('Source')) setSourceFilter('');
+    if (!isColumnVisible('Temp')) setTempFilter('');
+    if (!isColumnVisible('Location & Size')) setLocationFilter('');
+    if (!isColumnVisible('Notes')) setNoteFilter('');
+    if (!isColumnVisible('Actions')) {
+      setCampaignFilter('');
+      setCampaignStatusFilter('');
+    }
+    setCurrentPage(1);
+  }, [hiddenColumns]);
 
   const handleClearFilters = () => {
     setSearchQuery('');
@@ -217,6 +354,9 @@ export default function LeadTable({
     setSourceFilter('');
     setTempFilter('');
     setLocationFilter('');
+    setNoteFilter('');
+    setCampaignFilter('');
+    setCampaignStatusFilter('');
     setCurrentPage(1);
   };
 
@@ -315,7 +455,6 @@ export default function LeadTable({
         <div className="crm-control-top-row">
           {/* Search box */}
           <div className="crm-search-box">
-            <Search size={16} />
             <input
               type="text"
               placeholder="Search by buyer name, phone, project name, or location..."
@@ -325,6 +464,17 @@ export default function LeadTable({
                 setCurrentPage(1);
               }}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                className="crm-search-clear"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => { setSearchQuery(''); setCurrentPage(1); }}
+              >
+                <X size={16} />
+              </button>
+            )}
           </div>
 
           {/* Action buttons */}
@@ -512,7 +662,7 @@ export default function LeadTable({
         {/* Advanced Filter Drawer */}
         {showAdvancedFilters && (
           <div className="crm-filters-drawer">
-            <div className="crm-filter-group">
+            {isColumnVisible('Stage') && <div className="crm-filter-group">
               <label>Stage</label>
               <select
                 value={stageFilter}
@@ -523,9 +673,9 @@ export default function LeadTable({
                   <option key={s.key} value={s.key}>{s.label}</option>
                 ))}
               </select>
-            </div>
+            </div>}
 
-            <div className="crm-filter-group">
+            {isColumnVisible('Assigned Agent') && <div className="crm-filter-group">
               <label>Assigned Agent</label>
               <select
                 value={agentFilter}
@@ -538,9 +688,9 @@ export default function LeadTable({
                   </option>
                 ))}
               </select>
-            </div>
+            </div>}
 
-            <div className="crm-filter-group">
+            {isColumnVisible('Source') && <div className="crm-filter-group">
               <label>Lead Source</label>
               <select
                 value={sourceFilter}
@@ -551,9 +701,9 @@ export default function LeadTable({
                   <option key={src} value={src}>{src}</option>
                 ))}
               </select>
-            </div>
+            </div>}
 
-            <div className="crm-filter-group">
+            {isColumnVisible('Temp') && <div className="crm-filter-group">
               <label>Temperature</label>
               <select
                 value={tempFilter}
@@ -564,9 +714,9 @@ export default function LeadTable({
                   <option key={t.key} value={t.key}>{t.icon} {t.label}</option>
                 ))}
               </select>
-            </div>
+            </div>}
 
-            <div className="crm-filter-group">
+            {isColumnVisible('Location & Size') && <div className="crm-filter-group">
               <label>Preferred Area</label>
               <select
                 value={locationFilter}
@@ -577,7 +727,34 @@ export default function LeadTable({
                   <option key={area} value={area}>{area}</option>
                 ))}
               </select>
-            </div>
+            </div>}
+
+            {isColumnVisible('Notes') && <div className="crm-filter-group">
+              <label htmlFor="crm-note-filter">Notes</label>
+              <select
+                id="crm-note-filter"
+                value={noteFilter}
+                onChange={(event) => { setNoteFilter(event.target.value); setCurrentPage(1); }}
+              >
+                <option value="">All Notes</option>
+                <option value="never_updated">No note added</option>
+              </select>
+            </div>}
+
+            {isColumnVisible('Actions') && <div className="crm-filter-group crm-campaign-filter-group">
+              <label htmlFor="crm-campaign-filter"><MessageCircle size={14} aria-hidden="true" /> WhatsApp campaign</label>
+              <select id="crm-campaign-filter" value={campaignFilter} onChange={(e) => { setCampaignFilter(e.target.value); setCurrentPage(1); }}>
+                <option value="">All campaigns</option>
+                {sentCampaigns.map((campaign) => <option key={campaign.id} value={campaign.id}>{campaign.name || campaign.templateName || 'Unnamed campaign'}</option>)}
+              </select>
+              <label htmlFor="crm-campaign-status-filter">Message status</label>
+              <select id="crm-campaign-status-filter" value={campaignStatusFilter} disabled={!campaignFilter} onChange={(e) => { setCampaignStatusFilter(e.target.value); setCurrentPage(1); }}>
+                <option value="">All statuses</option>
+                <option value="SUCCESSFUL">Successful (sent or delivered)</option>
+                <option value="FAILED">Failed</option>
+                <option value="PENDING">Pending or sending</option>
+              </select>
+            </div>}
           </div>
         )}
       </div>
@@ -651,7 +828,6 @@ export default function LeadTable({
                     const phoneDigits = lead.phone ? String(lead.phone).replace(/\D/g, '') : '';
                     const waDigits = lead.whatsapp ? String(lead.whatsapp).replace(/\D/g, '') : phoneDigits;
                     const waUrl = waDigits ? `https://wa.me/${waDigits.startsWith('91') ? waDigits : `91${waDigits}`}` : '';
-                    const callUrl = lead.phone ? `tel:${lead.phone}` : '';
 
                     return (
                       <tr key={lead.id}>
@@ -664,7 +840,7 @@ export default function LeadTable({
                         <td hidden={hiddenColumns.includes('Uploaded Date')} style={{ whiteSpace: 'nowrap' }}>{uploadedDate(lead)}</td>
                         <td hidden={hiddenColumns.includes('Phone / Contact')}>
                           <span style={{ fontFamily: 'monospace', fontSize: 12 }}>
-                            {lead.phone || 'No phone'}
+                            {lead.phone ? <CopyPhoneNumber phone={lead.phone} /> : 'No phone'}
                           </span>
                         </td>
 
@@ -728,25 +904,19 @@ export default function LeadTable({
                         <td hidden={hiddenColumns.includes('Notes')}><LeadQuickNote lead={lead} currentUser={currentUser} onUpdateLead={onUpdateLead} /></td>
                         <td hidden={hiddenColumns.includes('Actions')}>
                           <div className="crm-quick-actions" style={{ justifyContent: 'flex-end' }}>
-                            {callUrl && (
-                              <a
-                                href={callUrl}
+                            {lead.phone && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenDialer?.(lead)}
                                 className="crm-icon-btn phone"
                                 title={`Call ${lead.name}`}
+                                aria-label={`Call ${lead.name}`}
                               >
                                 <Phone size={14} />
-                              </a>
+                              </button>
                             )}
                             {waUrl && (
-                              <a
-                                href={waUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="crm-icon-btn whatsapp"
-                                title={`WhatsApp ${lead.name}`}
-                              >
-                                <img src="/loan-whatsapp-icon.png" width={24} height={24} alt="" aria-hidden="true" style={{ objectFit: 'contain' }} />
-                              </a>
+                              <WhatsAppAction url={waUrl} name={lead.name || 'buyer'} />
                             )}
                           </div>
                         </td>
@@ -765,7 +935,6 @@ export default function LeadTable({
                 const phoneDigits = lead.phone ? String(lead.phone).replace(/\D/g, '') : '';
                 const waDigits = lead.whatsapp ? String(lead.whatsapp).replace(/\D/g, '') : phoneDigits;
                 const waUrl = waDigits ? `https://wa.me/${waDigits.startsWith('91') ? waDigits : `91${waDigits}`}` : '';
-                const callUrl = lead.phone ? `tel:${lead.phone}` : '';
 
                 const showName = !hiddenColumns.includes('Customer Name');
                 const showContact = !hiddenColumns.includes('Phone / Contact');
@@ -804,7 +973,7 @@ export default function LeadTable({
 
                             {(showContact || showSource) && (
                               <div style={{ fontSize: 12, color: '#475569', marginTop: 2, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                {showContact && lead.phone && <span>{lead.phone}</span>}
+                                {showContact && lead.phone && <CopyPhoneNumber phone={lead.phone} />}
                                 {showContact && lead.phone && showSource && lead.source && <span>•</span>}
                                 {showSource && <span className="crm-source-tag">{lead.source || 'Website'}</span>}
                               </div>
@@ -825,7 +994,6 @@ export default function LeadTable({
                       <div className="crm-mobile-card-body">
                         {showUploadedDate && (
                           <div className="crm-mobile-card-row">
-                            <span>Uploaded Date</span>
                             <strong>{uploadedDate(lead)}</strong>
                           </div>
                         )}
@@ -872,15 +1040,13 @@ export default function LeadTable({
                         )}
                         {showActions && (
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: showNotes ? 'auto' : 0 }}>
-                            {callUrl && (
-                              <a href={callUrl} className="crm-icon-btn phone" title={`Call ${lead.name || 'buyer'}`}>
+                            {lead.phone && (
+                              <button type="button" onClick={() => onOpenDialer?.(lead)} className="crm-icon-btn phone" title={`Call ${lead.name || 'buyer'}`} aria-label={`Call ${lead.name || 'buyer'}`}>
                                 <Phone size={15} />
-                              </a>
+                              </button>
                             )}
                             {waUrl && (
-                              <a href={waUrl} target="_blank" rel="noopener noreferrer" className="crm-icon-btn whatsapp" title={`WhatsApp ${lead.name || 'buyer'}`}>
-                                <img src="/loan-whatsapp-icon.png" width={24} height={24} alt="" aria-hidden="true" style={{ objectFit: 'contain' }} />
-                              </a>
+                              <WhatsAppAction url={waUrl} name={lead.name || 'buyer'} />
                             )}
                           </div>
                         )}
