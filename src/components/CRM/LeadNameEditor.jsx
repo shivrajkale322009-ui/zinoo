@@ -36,7 +36,7 @@ export default function LeadNameEditor({ lead, onSelectLead, onUpdateLead, curre
     finally { inFlight.current = false; setSaving(false); }
   };
   return <div className="crm-editable-name">
-    <button type="button" className="crm-name-label" onClick={() => unnamed ? open() : onSelectLead?.(lead.id)} disabled={unnamed && !onUpdateLead}>{unnamed ? 'Sir/Madam' : storedName}</button>
+    <button type="button" className="crm-name-label" onClick={() => !unnamed && onSelectLead ? onSelectLead(lead.id) : open()} disabled={!onUpdateLead && (unnamed || !onSelectLead)}>{unnamed ? 'Sir/Madam' : storedName}</button>
     <button type="button" className="crm-name-edit" aria-label={`Edit ${entityLabel} name for ${unnamed ? lead.phone || 'Sir/Madam' : storedName}`} aria-haspopup="dialog" title="Edit name" disabled={!onUpdateLead} onClick={open}><Pencil size={14} /></button>
     <dialog ref={dialog} className="crm-note-dialog" aria-labelledby={titleId} onCancel={(event) => { if (inFlight.current) event.preventDefault(); }}>
       <h3 id={titleId}>Edit {entityLabel} name</h3>

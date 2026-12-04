@@ -33,10 +33,10 @@ function EditProfileModal({
         const userDoc = await getDoc(doc(db, 'users', user.uid));
         if (userDoc.exists()) {
           const data = userDoc.data();
-          const nameParts = (data.displayName || user.displayName || '').split(' ');
+          const nameParts = (data.displayName || data.name || user.displayName || '').split(' ');
           setFormData({
-            firstName: nameParts[0] || '',
-            lastName: nameParts.slice(1).join(' ') || '',
+            firstName: data.firstName ?? nameParts[0] ?? '',
+            lastName: data.lastName ?? nameParts.slice(1).join(' '),
             phoneNumber: data.phoneNumber || user.phoneNumber || '',
             email: data.email || user.email || ''
           });
@@ -65,29 +65,30 @@ function EditProfileModal({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setLoading(true);
     setError('');
     setSuccess(false);
 
+    const firstName = formData.firstName.trim();
+    const lastName = formData.lastName.trim();
+    const displayName = [firstName, lastName].filter(Boolean).join(' ');
+    if (!firstName || firstName.length > 60 || lastName.length > 60 || displayName.length > 120) {
+      setError('Enter a first name and keep each name field within 60 characters and the full name within 120.');
+      return;
+    }
+
+    setLoading(true);
     try {
-      const displayName = `${formData.firstName} ${formData.lastName}`.trim();
-
-      if (allowAuthUpdate) {
-        const authUser = auth.currentUser;
-        if (!authUser) throw new Error('No authenticated user is available to update.');
-        await updateProfile(authUser, {
-          displayName: displayName || user.displayName
-        });
+      const authUser = auth.currentUser;
+      if (allowAuthUpdate && authUser?.uid !== user.uid) {
+        throw new Error('The authenticated user does not match this profile.');
       }
-
       const userRef = doc(db, 'users', user.uid);
       const userDoc = await getDoc(userRef);
       const profileChanges = {
         displayName,
-        firstName: formData.firstName,
-        lastName: formData.lastName,
+        firstName,
+        lastName,
         phoneNumber: formData.phoneNumber,
-        email: formData.email,
         updatedAt: serverTimestamp()
       };
 
@@ -96,16 +97,23 @@ function EditProfileModal({
       } else {
         await setDoc(userRef, {
           uid: user.uid,
+          email: formData.email,
           permissions: { buyer: true, seller: false, admin: false },
           createdAt: serverTimestamp(),
           ...profileChanges
         });
       }
 
+      if (allowAuthUpdate && authUser.displayName !== displayName) {
+        updateProfile(authUser, { displayName }).catch((err) => {
+          console.error('Error syncing Firebase Auth display name:', err);
+        });
+      }
+
       onSave?.({
         displayName,
-        firstName: formData.firstName,
-        lastName: formData.lastName,
+        firstName,
+        lastName,
         phoneNumber: formData.phoneNumber,
         email: formData.email,
         name: displayName
@@ -128,7 +136,7 @@ function EditProfileModal({
         <div className={mobilePage ? 'seller-edit-profile-bar' : 'modal-header'}>
           {mobilePage && <button type="button" onClick={onClose} aria-label="Back to profile"><ArrowLeft size={23} /></button>}
           <h2>{title}</h2>
-          {mobilePage ? <button type="submit" form="seller-edit-profile-form" disabled={loading}>{loading ? 'Saving…' : 'Save'}</button> : <button className="close-button" onClick={onClose} aria-label="Close modal">
+          {mobilePage ? <button type="submit" form="seller-edit-profile-form" disabled={loading}>{loading ? 'Saving.' : 'Save'}</button> : <button className="close-button" onClick={onClose} aria-label="Close modal">
             <X size={20} />
           </button>}
         </div>
@@ -213,3 +221,4 @@ function EditProfileModal({
 }
 
 export default EditProfileModal;
+

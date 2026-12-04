@@ -68,6 +68,7 @@ import {
   onSnapshot,
   query,
   limit,
+  serverTimestamp,
   updateDoc
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
@@ -420,7 +421,7 @@ function AdminPanel({
       (snapshot) => {
         const lastSnapshotTime = new Date().toISOString();
         console.info('[Zinoo Firestore] Admin snapshot received', { path, filters, documentCount: snapshot.size, lastSnapshotTime });
-        const accounts = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+        const accounts = snapshot.docs.map((item) => ({ ...item.data(), id: item.id }));
 
         const sellerList = accounts.filter((account) => {
           const permissions = normalizePermissions(account.permissions);
@@ -728,7 +729,9 @@ function AdminPanel({
 
   const handleUpdateBuyerName = async (buyerId, updates) => {
     try {
-      await updateDoc(doc(db, 'users', buyerId), { displayName: updates.name, name: updates.name, updatedAt: new Date().toISOString() });
+      const changes = { displayName: updates.name, name: updates.name };
+      await updateDoc(doc(db, 'users', buyerId), { ...changes, updatedAt: serverTimestamp() });
+      setSelectedBuyerProfile((buyer) => buyer?.id === buyerId ? { ...buyer, ...changes } : buyer);
       setStatusMessage('Buyer name updated successfully.');
       return true;
     } catch (error) {
@@ -1907,7 +1910,7 @@ function AdminPanel({
                   </div>
                   <div className="admin-account-profile-header">
                     <span className="admin-account-avatar">{getInitials(selectedBuyerProfile)}</span>
-                    <div><span className="admin-panel-kicker">Buyer Profile</span><h2>{getBuyerName(selectedBuyerProfile)}</h2><p>{selectedBuyerProfile.phoneNumber || selectedBuyerProfile.phone || 'N/A'}</p></div>
+                    <div><span className="admin-panel-kicker">Buyer Profile</span><LeadNameEditor lead={{ ...selectedBuyerProfile, name: selectedBuyerProfile.displayName || selectedBuyerProfile.name || selectedBuyerProfile.userName }} onUpdateLead={handleUpdateBuyerName} currentUser={user} entityLabel="buyer" recordActivity={false} /><p>{selectedBuyerProfile.phoneNumber || selectedBuyerProfile.phone || 'N/A'}</p></div>
                   </div>
                   <div className="admin-profile-section-title"><div><h3>Interested Properties</h3><p>Properties connected to this buyer through enquiries and visits.</p></div><span>{interestedProperties.length}</span></div>
                   <div className="admin-related-properties-grid">
