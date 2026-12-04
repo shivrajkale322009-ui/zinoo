@@ -12,6 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: npm ci && npm run build
+      - name: Restore signed Android update bundle
+        run: |
+          archive=1.0.6-live.1-47ea9b2059dd1c2f.zip
+          mkdir -p updates/releases/bundles
+          curl --fail --silent --show-error --retry 2 \
+            "https://zinoo.in/app-updates/bundles/$archive" \
+            --output "updates/releases/bundles/$archive"
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
